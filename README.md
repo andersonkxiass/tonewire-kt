@@ -1,0 +1,98 @@
+# tonewire
+
+A real-time audio engine for JVM apps on macOS: live instrument input with Neural Amp
+Modeler amps, SoundFont playback through a mixer, and CLAP/VST3 plugins run out of
+process. The audio runs in C on CoreAudio's thread; Kotlin only drives it.
+
+Why native: a JVM thread cannot meet a millisecond audio deadline (GC safepoints and
+deoptimisation pause it). So every render callback is C, and the JVM touches only the
+control path - open, set a gain, read a meter - through JNA.
+
+## What is in it
+
+**Live input** (`tonewire_live.h`, Kotlin `LiveAudio`)
+- Device list with transport (USB, built-in, Bluetooth, AirPlay, aggregate...), hot-plug
+  detection, and microphone permission (TCC).
+- Input to output with one callback when it is one device; across two devices through a
+  private aggregate device on one clock, falling back to a drift-corrected ring.
+- Mono or stereo-pair input, input/output gain, meters, clip and xrun counts, a tap for a
+  tuner, and the honest end-to-end latency (device, safety offset, buffer and stream on
+  each side).
+- An effect chain of two slots, amp then cabinet, running
+  [Neural Amp Modeler](https://github.com/sdatkinson/NeuralAmpModelerCore) captures
+  (`.nam`) and impulse responses (`.wav`); models swap without a lock or a click.
+- An output limiter (peaks held under -1 dBFS, no lookahead), so the volume can go above
+  unity without clipping.
+- Restores any device sample rate it changed, on close.
+
+**Playback** (`tonewire_engine.h`)
+- A CoreAudio output, a sample-accurate event queue into a SoundFont synth, strips with
+  gain, pan, mute, solo, inserts and meters; offline stem rendering.
+- Built-in insert effects (reverb, echo) and CLAP and VST3 plugins, hosted in a child
+  process (`tonewire-plugin-host`) so a crashing plugin mutes its channel instead of
+  taking the app down.
+- The synth is the caller's: the engine takes a FluidSynth handle and its functions at
+  runtime, and neither links nor ships FluidSynth.
+
+**Offline** (Kotlin `NamModel`): runs a `.nam` model over a buffer, for tests and tools.
+
+## Use it from Gradle
+
+The library is a build of its own. Include it from your settings:
+
+```kotlin
+// settings.gradle.kts
+includeBuild("../tonewire-kt")
+```
+
+```kotlin
+// build.gradle.kts
+dependencies {
+    implementation("io.github.andersonkxiass:tonewire")
+}
+```
+
+Your Kotlin version must match this build's (`gradle/libs.versions.toml`): a composite
+build runs one Kotlin Gradle plugin.
+
+```kotlin
+val input = LiveAudio.devices().first { it.hasInput }
+val output = LiveAudio.devices().first { it.isDefaultOutput }
+LiveAudio.open(input, 0, output, bufferFrames = 128, sampleRate = 48000.0).use { stream ->
+    stream.loadSlot(ChainSlot.AMP, File("amp.nam"))
+    stream.monitor = true
+    println("latency ${stream.latencyMillis()} ms")
+    Thread.sleep(10_000)
+}
+```
+
+A macOS app that opens input needs `NSMicrophoneUsageDescription` in its Info.plist.
+
+## Native build
+
+The prebuilt `libtonewire.dylib` and `tonewire-plugin-host` (arm64 and x86_64) are in
+`src/main/resources/tonewire/`. To rebuild them after editing `native/`:
+
+```
+native/build-tonewire-macos.sh        # the library (~6 min: the NAM sources are C++20)
+native/build-plugin-host-macos.sh     # the plugin host child process
+native/build-clap-test-plugin-macos.sh  # the CLAP fixture the tests load
+```
+
+Requires the Xcode command line tools. The first build fetches the Neural Amp Modeler core
+and Eigen at pinned commits (`native/fetch-nam-sources.sh`). On x86_64 the NAM code is built
+with AVX2 and FMA (about 25% less CPU), so it needs a Haswell or later Intel Mac.
+
+## Tests
+
+```
+./gradlew test
+```
+
+The live-audio tests list the real devices and open a route only when microphone access
+was already granted; they never trigger the system's permission prompt.
+
+## License
+
+MIT, see `LICENSE`. The library is built with third-party code under MIT and MPL-2.0
+licenses; see `THIRD_PARTY_NOTICES.md` for what an app that ships it must include.

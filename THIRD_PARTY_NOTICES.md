@@ -1,0 +1,26 @@
+# Third-party notices
+
+Tonewire's own code is MIT (see `LICENSE`). The native library is built with the code
+below, each under its own license. An app that ships Tonewire must carry these notices,
+for example in its About box or a licenses file.
+
+| Component | License | How it is used | Where |
+|---|---|---|---|
+| [CLAP](https://github.com/free-audio/clap) | MIT, © 2021 Alexandre Bique | headers, to host CLAP plugins | `native/vendor/clap/`, `native/vendor/CLAP-LICENSE` |
+| [VST 3 SDK](https://github.com/steinbergmedia/vst3sdk) (pluginterfaces) | MIT, © 2025 Steinberg Media Technologies GmbH | headers and four `pluginterfaces/base` sources, to host VST3 plugins | `native/vendor/vst3/`, `native/vendor/VST3-LICENSE` |
+| [NeuralAmpModelerCore](https://github.com/sdatkinson/NeuralAmpModelerCore) | MIT, © 2023 Steven Atkinson | compiled in; runs `.nam` amp captures | fetched by `native/fetch-nam-sources.sh` |
+| [nlohmann/json](https://github.com/nlohmann/json) | MIT, © 2013-2025 Niels Lohmann | header-only, reads `.nam` files | inside the NAM checkout |
+| [Eigen](https://gitlab.com/libeigen/eigen) | MPL-2.0 | header-only, used unmodified | fetched by `native/fetch-nam-sources.sh` |
+
+Eigen is MPL-2.0: a binary that includes it must say where its source can be obtained.
+The exact commit is pinned in `native/fetch-nam-sources.sh`.
+
+FluidSynth (LGPL-2.1) is **not** part of Tonewire: an app that wants SoundFont playback
+loads FluidSynth itself and hands the engine its functions at runtime, so nothing of it
+is compiled or linked here.
+
+## Test fixtures
+
+`native/testdata/nam/wavenet.nam` and `wavenet_a1_standard.nam` come from
+NeuralAmpModelerCore's `example_models/` (MIT). They exercise code paths and are not amps
+worth playing. Real captures are published by their creators, each under their own terms.

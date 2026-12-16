@@ -1,0 +1,9 @@
+.gradle/
+build/
+.kotlin/
+.idea/
+local.properties
+*.iml
+.DS_Store
+# Fetched by native/fetch-nam-sources.sh (pinned commits), not vendored.
+native/vendor/nam-deps/

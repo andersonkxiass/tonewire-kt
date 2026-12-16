@@ -1,0 +1,2 @@
+libtonewire.dylib
+tonewire-plugin-host

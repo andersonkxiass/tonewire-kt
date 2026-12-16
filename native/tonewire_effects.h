@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: MIT
+/*
+ * tonewire_effects — built-in insert effects, behind one vtable.
+ *
+ * The vtable is the point. An insert is anything that can process a stereo block, so a
+ * hosted CLAP or VST3 plugin will later be another implementation of this same struct
+ * rather than a second mechanism bolted alongside — the mixer will not know or care which
+ * it is holding.
+ *
+ * Effects are also usable standalone (create / process / destroy on one thread, no engine
+ * involved). That is what lets the JVM fallback path run exactly the same DSP through its
+ * Kotlin AudioEffect interface instead of a reimplementation of it, and what lets the DSP
+ * be tested off-device with an impulse.
+ */
+#ifndef TONEWIRE_EFFECTS_H
+#define TONEWIRE_EFFECTS_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Effect type ids. Mirrored by EffectType in Kotlin — keep the numbers in step. */
+enum {
+    TONEWIRE_EFFECT_REVERB = 1,
+    TONEWIRE_EFFECT_DELAY = 2,
+    /* A hosted plugin, built by tonewire_clap.c rather than the registry below. It fills
+     * in the same vtable, which is the whole reason inserts were shaped this way. */
+    TONEWIRE_EFFECT_CLAP = 100,
+    /* A plugin living in its own process; see tonewire_bridge.h. Fills the same vtable,
+     * so nothing downstream can tell the difference. */
+    TONEWIRE_EFFECT_BRIDGE = 101,
+    /* A VST3 plugin; see tonewire_vst3.h. Same vtable again. */
+    TONEWIRE_EFFECT_VST3 = 102
+};
+
+/* Parameter indices, per effect type. Mirrored by EffectType.Param in Kotlin. */
+enum {
+    /* Reverb */
+    TONEWIRE_REVERB_MIX = 0,      /* 0 dry .. 1 wet */
+    TONEWIRE_REVERB_ROOM_SIZE = 1,/* 0 small .. 1 cavernous */
+    TONEWIRE_REVERB_DAMPING = 2,  /* 0 bright .. 1 dark */
+    TONEWIRE_REVERB_WIDTH = 3,    /* 0 mono .. 1 wide */
+
+    /* Delay */
+    TONEWIRE_DELAY_MIX = 0,       /* 0 dry .. 1 wet */
+    TONEWIRE_DELAY_TIME_MS = 1,   /* 1 .. 2000 */
+    TONEWIRE_DELAY_FEEDBACK = 2,  /* 0 .. 0.95 */
+    TONEWIRE_DELAY_SPREAD = 3     /* 0 .. 1, right channel offset for ping-pong feel */
+};
+
+/*
+ * One insert. `state` is the effect's own data; the function pointers are its behaviour.
+ * `process` runs on the audio thread and must not allocate, lock or block.
+ */
+typedef struct tonewire_effect {
+    void *state;
+    int type;
+    void (*process)(void *state, float *left, float *right, int frames);
+    void (*set_param)(void *state, int index, float value);
+    void (*reset)(void *state);
+    void (*destroy)(void *state);
+
+    /*
+     * Optional: an effect that can fill more than one stereo pair.
+     *
+     * A drum instrument offers a bus per drum so each can be mixed on its own. Both are
+     * NULL for everything that cannot — the built-in DSP, and anything reached through a
+     * process boundary, whose shared block carries exactly one pair. Callers ask
+     * [tonewire_effect_output_pairs] rather than testing the pointers.
+     *
+     * `outs` holds two pointers per pair. Same rules as `process`: audio thread, no
+     * allocation, no locks.
+     */
+    int (*output_pairs)(void *state);
+    void (*process_multi)(void *state, float *const *outs, int pairs, int frames);
+} tonewire_effect;
+
+/* Create an effect of `type`, or NULL if the type is unknown or allocation failed. */
+tonewire_effect *tonewire_effect_create(int type, double sample_rate);
+
+/* Run `frames` samples through `effect` in place. Audio thread. */
+void tonewire_effect_process(tonewire_effect *effect, float *left, float *right, int frames);
+
+/* How many stereo output pairs `effect` can fill. 1 unless it says otherwise. */
+int tonewire_effect_output_pairs(tonewire_effect *effect);
+
+/*
+ * Fill `pairs` stereo destinations. Falls back to the ordinary stereo path for an effect
+ * that has only one bus, so callers need not branch. Audio thread.
+ */
+void tonewire_effect_process_multi(tonewire_effect *effect, float *const *outs, int pairs, int frames);
+
+void tonewire_effect_set_param(tonewire_effect *effect, int index, float value);
+
+/* Drop tail state (delay lines, reverb decay) without changing parameters. */
+void tonewire_effect_reset(tonewire_effect *effect);
+
+void tonewire_effect_destroy(tonewire_effect *effect);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* TONEWIRE_EFFECTS_H */
