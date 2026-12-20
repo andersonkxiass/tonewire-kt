@@ -303,6 +303,62 @@ class LiveStream internal constructor(
         SlotInfo(expectedRate = rate.value.takeIf { it > 0 }, rateMatches = rateOk.value != 0, isImpulseResponse = ir.value != 0)
     }
 
+    /**
+     * Puts [effect] in [pedal] (0 until [PEDALS]) at [position], or empties it when null.
+     * [params] holds values by parameter index (see [GateParam], [DriveParam], ...) and is
+     * applied before the pedal is heard.
+     */
+    fun setPedal(pedal: Int, effect: BuiltInEffect?, position: PedalPosition, params: FloatArray = FloatArray(0)) {
+        withHandle {
+            if (lib.tonewire_live_set_pedal(it, pedal, effect?.code ?: 0, position.ordinal, params, params.size) != 0) {
+                throw PedalLoadException("could not put $effect in pedal $pedal")
+            }
+        }
+    }
+
+    /**
+     * Puts the CLAP plugin [pluginId] (see [ClapPlugins.scan]) in [pedal], or empties it
+     * when null, and returns its parameters. The plugin runs in this process. Slow (it
+     * loads and activates the plugin): call it off the UI thread.
+     *
+     * @throws PedalLoadException when the plugin cannot be found or started.
+     */
+    fun setPedalPlugin(pedal: Int, pluginId: String?, position: PedalPosition): List<PluginParam> = synchronized(this) {
+        val h = handle ?: return emptyList()
+        val error = ByteArray(512)
+        if (lib.tonewire_live_set_pedal_plugin(h, pedal, pluginId, position.ordinal, error, error.size) != 0) {
+            throw PedalLoadException(Native.toString(error, "UTF-8").ifBlank { "could not load $pluginId" })
+        }
+        pluginParams(pedal)
+    }
+
+    /** A CLAP pedal's parameters; empty for a built-in one. */
+    fun pluginParams(pedal: Int): List<PluginParam> = synchronized(this) {
+        val h = handle ?: return emptyList()
+        val id = IntByReference()
+        val name = ByteArray(256)
+        val min = DoubleByReference()
+        val max = DoubleByReference()
+        val default = DoubleByReference()
+        (0 until lib.tonewire_live_pedal_param_count(h, pedal)).mapNotNull { i ->
+            if (lib.tonewire_live_pedal_param_info(h, pedal, i, id, name, min, max, default) != 0) return@mapNotNull null
+            PluginParam(id.value, Native.toString(name, "UTF-8"), min.value, max.value, default.value)
+        }
+    }
+
+    /**
+     * Sets parameter [param] of the effect in [pedal]: an index for a built-in effect, a
+     * [PluginParam.id] for a plugin. Reaches the audio thread at its next block.
+     */
+    fun setPedalParam(pedal: Int, param: Int, value: Float) =
+        withHandle { lib.tonewire_live_set_pedal_param(it, pedal, param, value) }
+
+    fun setPedalBypass(pedal: Int, bypass: Boolean) =
+        withHandle { lib.tonewire_live_set_pedal_bypass(it, pedal, if (bypass) 1 else 0) }
+
+    /** The effect code in [pedal] ([BuiltInEffect.code], or [CLAP_EFFECT_CODE]); 0 when empty. */
+    fun pedalType(pedal: Int): Int = synchronized(this) { handle?.let { lib.tonewire_live_pedal_type(it, pedal) } ?: 0 }
+
     /** Guitar-in to ear, from what the devices say about themselves. */
     fun latencyMillis(): Double = synchronized(this) { handle?.let { lib.tonewire_live_latency_ms(it) } ?: 0.0 }
 
@@ -323,6 +379,11 @@ class LiveStream internal constructor(
 
     private inline fun withHandle(block: (Pointer) -> Unit) {
         synchronized(this) { handle?.let(block) }
+    }
+
+    companion object {
+        /** How many pedals the live chain holds. Matches TONEWIRE_LIVE_PEDALS. */
+        const val PEDALS = 8
     }
 }
 
@@ -364,4 +425,14 @@ internal interface TonewireLiveLib : Library {
     fun tonewire_live_set_slot_bypass(live: Pointer, slot: Int, bypass: Int)
     fun tonewire_live_slot_info(live: Pointer, slot: Int, expectedRate: DoubleByReference, rateOk: IntByReference, impulseResponse: IntByReference): Int
     fun tonewire_live_dsp_load(live: Pointer): Float
+    fun tonewire_live_set_pedal(live: Pointer, pedal: Int, type: Int, position: Int, params: FloatArray, count: Int): Int
+    fun tonewire_live_set_pedal_plugin(live: Pointer, pedal: Int, pluginId: String?, position: Int, error: ByteArray, capacity: Int): Int
+    fun tonewire_live_set_pedal_param(live: Pointer, pedal: Int, param: Int, value: Float)
+    fun tonewire_live_set_pedal_bypass(live: Pointer, pedal: Int, bypass: Int)
+    fun tonewire_live_pedal_type(live: Pointer, pedal: Int): Int
+    fun tonewire_live_pedal_param_count(live: Pointer, pedal: Int): Int
+    fun tonewire_live_pedal_param_info(
+        live: Pointer, pedal: Int, index: Int, id: IntByReference, name: ByteArray,
+        min: DoubleByReference, max: DoubleByReference, default: DoubleByReference,
+    ): Int
 }

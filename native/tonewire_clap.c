@@ -16,6 +16,10 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+#endif
+
 /*
  * How many of a plugin's output buses can reach the mixer.
  *
@@ -58,10 +62,41 @@ static void copy_string(char *dst, size_t size, const char *src) {
     dst[size - 1] = '\0';
 }
 
+#ifdef __APPLE__
 /*
- * A .clap on macOS is a bundle directory; the binary sits inside it under
- * Contents/MacOS with the bundle's own base name. Elsewhere a .clap is the shared
- * library itself. Resolve to whatever dlopen should actually be given.
+ * The executable the bundle's Info.plist names (CFBundleExecutable), as the system
+ * resolves it. Returns 0 and fills `out`, or -1 when the bundle has no Info.plist or it
+ * names no executable that exists.
+ */
+static int bundle_executable(const char *bundle, char *out, size_t size) {
+    int result = -1;
+    CFURLRef url = CFURLCreateFromFileSystemRepresentation(
+        kCFAllocatorDefault, (const UInt8 *)bundle, (CFIndex)strlen(bundle), true);
+    if (!url) return -1;
+    CFBundleRef ref = CFBundleCreate(kCFAllocatorDefault, url);
+    if (ref) {
+        CFURLRef exe = CFBundleCopyExecutableURL(ref);
+        if (exe) {
+            struct stat info;
+            if (CFURLGetFileSystemRepresentation(exe, true, (UInt8 *)out, (CFIndex)size) &&
+                stat(out, &info) == 0 && S_ISREG(info.st_mode)) {
+                result = 0;
+            }
+            CFRelease(exe);
+        }
+        CFRelease(ref);
+    }
+    CFRelease(url);
+    return result;
+}
+#endif
+
+/*
+ * A .clap on macOS is a bundle directory; the binary sits inside it under Contents/MacOS,
+ * named by CFBundleExecutable in its Info.plist - which need not match the bundle's own
+ * name ("My Plugin.clap" commonly holds "MyPlugin"). A bundle without an Info.plist falls
+ * back to the bundle's base name. Elsewhere a .clap is the shared library itself. Resolve
+ * to whatever dlopen should actually be given.
  */
 static int resolve_binary(const char *bundle, char *out, size_t size) {
     struct stat info;
@@ -71,6 +106,10 @@ static int resolve_binary(const char *bundle, char *out, size_t size) {
         copy_string(out, size, bundle);
         return 0;
     }
+
+#ifdef __APPLE__
+    if (bundle_executable(bundle, out, size) == 0) return 0;
+#endif
 
     const char *slash = strrchr(bundle, '/');
     const char *base = slash ? slash + 1 : bundle;
@@ -98,7 +137,9 @@ static void scan_bundle(struct tonewire_clap_scan *scan, const char *bundle_path
         return;
     }
 
-    if (!entry->init(binary)) {
+    /* CLAP: init takes the bundle's path on macOS (the library's elsewhere), which is
+     * what bundle_path is - a plugin may look for its resources beside it. */
+    if (!entry->init(bundle_path)) {
         dlclose(handle);
         return;
     }
@@ -115,7 +156,7 @@ static void scan_bundle(struct tonewire_clap_scan *scan, const char *bundle_path
             copy_string(slot->id, sizeof(slot->id), desc->id);
             copy_string(slot->name, sizeof(slot->name), desc->name ? desc->name : desc->id);
             copy_string(slot->vendor, sizeof(slot->vendor), desc->vendor ? desc->vendor : "");
-            copy_string(slot->path, sizeof(slot->path), binary);
+            copy_string(slot->path, sizeof(slot->path), bundle_path);
 
             /* Whether it is an instrument comes from the descriptor, which every plugin
              * fills in. Asking the plugin itself would mean instantiating all of them
@@ -657,16 +698,17 @@ static tonewire_effect *clap_create_locked(const char *plugin_id,
     tonewire_clap_scan *scan = tonewire_clap_scan_create();
     if (!scan) return NULL;
 
-    char binary[1024];
-    binary[0] = '\0';
+    char bundle[1024];
+    bundle[0] = '\0';
     for (uint32_t i = 0; i < scan->count; i++) {
         if (strcmp(scan->entries[i].id, plugin_id) == 0) {
-            copy_string(binary, sizeof(binary), scan->entries[i].path);
+            copy_string(bundle, sizeof(bundle), scan->entries[i].path);
             break;
         }
     }
     tonewire_clap_scan_destroy(scan);
-    if (!binary[0]) return NULL;
+    char binary[1280];
+    if (!bundle[0] || resolve_binary(bundle, binary, sizeof(binary)) != 0) return NULL;
 
     clap_insert *self = (clap_insert *)calloc(1, sizeof(clap_insert));
     if (!self) return NULL;
@@ -683,7 +725,7 @@ static tonewire_effect *clap_create_locked(const char *plugin_id,
 
     self->entry = (const clap_plugin_entry_t *)dlsym(self->library, "clap_entry");
     if (!self->entry || !clap_version_is_compatible(self->entry->clap_version) ||
-        !self->entry->init || !self->entry->init(binary)) {
+        !self->entry->init || !self->entry->init(bundle)) {
         dlclose(self->library);
         free(self);
         return NULL;

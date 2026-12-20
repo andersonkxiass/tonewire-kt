@@ -2,10 +2,13 @@
 /*
  * Built-in insert effects. See tonewire_effects.h for the contract.
  *
- * Two to begin with, chosen because between them they exercise everything an insert can
- * do and are honest about what music playback usually needs: a room to put it in, and
- * an echo. Both are classic topologies written out here rather than taken from a
- * library, so nothing is vendored and no licence question arises.
+ * Reverb and delay, for music playback: a room to put it in, and an echo. Then the two a
+ * guitar wants in front of an amp: a noise gate and an overdrive. All are classic
+ * topologies written out here rather than taken from a library, so nothing is vendored
+ * and no licence question arises.
+ *
+ * This file depends on nothing but libc and libm, on purpose: the same DSP is compiled
+ * into the engine and into standalone CLAP plugins (see plugins/).
  */
 
 #include "tonewire_effects.h"
@@ -285,6 +288,250 @@ static delay_state *delay_create(double sample_rate) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Noise gate — a peak follower with hysteresis and a hold, so a note  */
+/* that dips near the threshold does not chatter open and shut.        */
+/* ------------------------------------------------------------------ */
+
+/* The gain opens this fast: fast enough to keep a pick attack, slow enough not to click. */
+#define GATE_ATTACK_MS 0.5
+/* How long the level must stay under the close threshold before the gate starts closing. */
+#define GATE_HOLD_MS 30.0
+/* The peak follower's own fall, independent of the release the player sets. */
+#define GATE_ENVELOPE_MS 15.0
+/* Closes this far below where it opens. */
+#define GATE_HYSTERESIS 0.5f
+
+static float time_coef(double ms, double sample_rate) {
+    /* One-pole smoothing coefficient reaching ~63% of a step in `ms`. */
+    if (ms <= 0.0) return 1.0f;
+    return (float)(1.0 - exp(-1000.0 / (ms * sample_rate)));
+}
+
+typedef struct {
+    double sample_rate;
+    float threshold;   /* linear, where it opens */
+    float envelope;
+    float envelope_fall;
+    float gain;
+    float attack;
+    float release;
+    int hold_samples;
+    int hold;
+    int open;
+} gate_state;
+
+static void gate_process(void *state, float *left, float *right, int frames) {
+    gate_state *g = (gate_state *)state;
+    const float open_at = g->threshold;
+    const float close_at = g->threshold * GATE_HYSTERESIS;
+    for (int i = 0; i < frames; i++) {
+        const float x = fmaxf(fabsf(left[i]), fabsf(right[i]));
+        g->envelope = x > g->envelope ? x : g->envelope * g->envelope_fall;
+        if (g->envelope >= open_at) {
+            g->open = 1;
+            g->hold = g->hold_samples;
+        } else if (g->envelope < close_at) {
+            if (g->hold > 0) g->hold--;
+            else g->open = 0;
+        }
+        const float target = g->open ? 1.0f : 0.0f;
+        g->gain += (target - g->gain) * (g->open ? g->attack : g->release);
+        left[i] *= g->gain;
+        right[i] *= g->gain;
+    }
+}
+
+static void gate_set_param(void *state, int index, float value) {
+    gate_state *g = (gate_state *)state;
+    switch (index) {
+        case TONEWIRE_GATE_THRESHOLD_DB:
+            g->threshold = powf(10.0f, clampf(value, -90.0f, 0.0f) / 20.0f);
+            break;
+        case TONEWIRE_GATE_RELEASE_MS:
+            g->release = time_coef(clampf(value, 5.0f, 1000.0f), g->sample_rate);
+            break;
+        default:
+            break;
+    }
+}
+
+static void gate_reset(void *state) {
+    gate_state *g = (gate_state *)state;
+    g->envelope = 0.0f;
+    g->gain = 0.0f;
+    g->hold = 0;
+    g->open = 0;
+}
+
+static void gate_destroy(void *state) { free(state); }
+
+static gate_state *gate_create(double sample_rate) {
+    gate_state *g = (gate_state *)calloc(1, sizeof(gate_state));
+    if (!g) return NULL;
+    g->sample_rate = sample_rate;
+    g->attack = time_coef(GATE_ATTACK_MS, sample_rate);
+    g->envelope_fall = 1.0f - time_coef(GATE_ENVELOPE_MS, sample_rate);
+    g->hold_samples = (int)(GATE_HOLD_MS * sample_rate / 1000.0);
+    gate_set_param(g, TONEWIRE_GATE_THRESHOLD_DB, -60.0f);
+    gate_set_param(g, TONEWIRE_GATE_RELEASE_MS, 80.0f);
+    return g;
+}
+
+/* ------------------------------------------------------------------ */
+/* Overdrive — gain into an asymmetric soft clipper, run at four times */
+/* the rate so the harmonics it makes above Nyquist are filtered out   */
+/* instead of folding back as inharmonic fizz, then a tone control.    */
+/* ------------------------------------------------------------------ */
+
+#define DRIVE_OVERSAMPLE 4
+#define DRIVE_MAX_GAIN_DB 45.0f
+/* Below this the drive path is cut, as a Tube Screamer-style pedal does: the low end
+ * stays tight instead of turning to mud when it clips. */
+#define DRIVE_TIGHT_HZ 160.0
+/* Offsets the clipper's curve so the two half-waves clip differently: even harmonics,
+ * the "warm" part of a diode or tube clipping. */
+#define DRIVE_BIAS 0.2f
+
+typedef struct {
+    float b0, b1, b2, a1, a2;
+} biquad;
+
+typedef struct {
+    float z1, z2;
+} biquad_mem;
+
+/* RBJ cookbook lowpass. */
+static biquad biquad_lowpass(double cutoff, double sample_rate, double q) {
+    const double w0 = 2.0 * M_PI * cutoff / sample_rate;
+    const double cw = cos(w0);
+    const double alpha = sin(w0) / (2.0 * q);
+    const double a0 = 1.0 + alpha;
+    biquad f;
+    f.b0 = (float)((1.0 - cw) * 0.5 / a0);
+    f.b1 = (float)((1.0 - cw) / a0);
+    f.b2 = f.b0;
+    f.a1 = (float)(-2.0 * cw / a0);
+    f.a2 = (float)((1.0 - alpha) / a0);
+    return f;
+}
+
+static inline float biquad_run(const biquad *f, biquad_mem *m, float x) {
+    /* Transposed direct form II: two state values, good behaviour in float. */
+    const float y = f->b0 * x + m->z1;
+    m->z1 = f->b1 * x - f->a1 * y + m->z2;
+    m->z2 = f->b2 * x - f->a2 * y;
+    return y;
+}
+
+typedef struct {
+    float tight_x, tight_y;   /* one-pole highpass in front of the clipper */
+    biquad_mem up[2];         /* interpolation filter, 4th order */
+    biquad_mem down[2];       /* decimation filter, 4th order */
+    float tone;               /* one-pole lowpass after */
+    float dc_x, dc_y;         /* the bias leaves a DC offset; this removes it */
+} drive_channel;
+
+typedef struct {
+    double sample_rate;
+    biquad aa[2];             /* the anti-aliasing pair, shared by up and down */
+    float tight_coef;
+    float tone_coef;
+    float gain, gain_target;  /* linear, smoothed: a knob turned while playing must not crackle */
+    float level, level_target;
+    float smooth;
+    drive_channel ch[2];
+} drive_state;
+
+static inline float clip(float x) {
+    return tanhf(x + DRIVE_BIAS) - tanhf(DRIVE_BIAS);
+}
+
+static float drive_channel_run(drive_state *d, drive_channel *c, float x, float gain) {
+    /* Highpass: y[n] = a (y[n-1] + x[n] - x[n-1]). */
+    const float hp = d->tight_coef * (c->tight_y + x - c->tight_x);
+    c->tight_x = x;
+    c->tight_y = hp;
+    const float driven = hp * gain;
+
+    /* Zero-stuff to 4x (scaled to keep the level), filter, clip, filter, keep one in four. */
+    float out = 0.0f;
+    for (int k = 0; k < DRIVE_OVERSAMPLE; k++) {
+        float s = k == 0 ? driven * DRIVE_OVERSAMPLE : 0.0f;
+        s = biquad_run(&d->aa[0], &c->up[0], s);
+        s = biquad_run(&d->aa[1], &c->up[1], s);
+        s = clip(s);
+        s = biquad_run(&d->aa[0], &c->down[0], s);
+        s = biquad_run(&d->aa[1], &c->down[1], s);
+        if (k == 0) out = s;
+    }
+
+    const float dc = out - c->dc_x + 0.995f * c->dc_y;
+    c->dc_x = out;
+    c->dc_y = dc;
+    c->tone += d->tone_coef * (dc - c->tone);
+    return c->tone;
+}
+
+static void drive_process(void *state, float *left, float *right, int frames) {
+    drive_state *d = (drive_state *)state;
+    for (int i = 0; i < frames; i++) {
+        d->gain += (d->gain_target - d->gain) * d->smooth;
+        d->level += (d->level_target - d->level) * d->smooth;
+        left[i] = drive_channel_run(d, &d->ch[0], left[i], d->gain) * d->level;
+        right[i] = drive_channel_run(d, &d->ch[1], right[i], d->gain) * d->level;
+    }
+}
+
+static void drive_set_param(void *state, int index, float value) {
+    drive_state *d = (drive_state *)state;
+    const float v = clampf(value, 0.0f, 1.0f);
+    switch (index) {
+        case TONEWIRE_DRIVE_GAIN:
+            /* At least 6 dB, so the lowest setting still breaks up when played hard. */
+            d->gain_target = powf(10.0f, (6.0f + v * (DRIVE_MAX_GAIN_DB - 6.0f)) / 20.0f);
+            break;
+        case TONEWIRE_DRIVE_TONE: {
+            /* A log sweep, 700 Hz to 12 kHz: equal knob travel, equal change heard. */
+            const double cutoff = 700.0 * pow(12000.0 / 700.0, v);
+            d->tone_coef = (float)(1.0 - exp(-2.0 * M_PI * cutoff / d->sample_rate));
+            break;
+        }
+        case TONEWIRE_DRIVE_LEVEL:
+            d->level_target = powf(10.0f, (-24.0f + v * 30.0f) / 20.0f);
+            break;
+        default:
+            break;
+    }
+}
+
+static void drive_reset(void *state) {
+    drive_state *d = (drive_state *)state;
+    memset(d->ch, 0, sizeof d->ch);
+    d->gain = d->gain_target;
+    d->level = d->level_target;
+}
+
+static void drive_destroy(void *state) { free(state); }
+
+static drive_state *drive_create(double sample_rate) {
+    drive_state *d = (drive_state *)calloc(1, sizeof(drive_state));
+    if (!d) return NULL;
+    d->sample_rate = sample_rate;
+    /* A 4th-order Butterworth as two biquads (Q from the pole angles), cutting at 0.45 of
+     * the original rate: flat through the audible band, steep before Nyquist. */
+    const double os_rate = sample_rate * DRIVE_OVERSAMPLE;
+    d->aa[0] = biquad_lowpass(0.45 * sample_rate, os_rate, 0.5411961);
+    d->aa[1] = biquad_lowpass(0.45 * sample_rate, os_rate, 1.3065630);
+    d->tight_coef = (float)(1.0 / (1.0 + 2.0 * M_PI * DRIVE_TIGHT_HZ / sample_rate));
+    d->smooth = time_coef(10.0, sample_rate);
+    drive_set_param(d, TONEWIRE_DRIVE_GAIN, 0.5f);
+    drive_set_param(d, TONEWIRE_DRIVE_TONE, 0.5f);
+    drive_set_param(d, TONEWIRE_DRIVE_LEVEL, 0.5f);
+    drive_reset(d);
+    return d;
+}
+
+/* ------------------------------------------------------------------ */
 /* Registry                                                            */
 /* ------------------------------------------------------------------ */
 
@@ -310,6 +557,20 @@ tonewire_effect *tonewire_effect_create(int type, double sample_rate) {
             effect->reset = delay_reset;
             effect->destroy = delay_destroy;
             break;
+        case TONEWIRE_EFFECT_GATE:
+            effect->state = gate_create(sample_rate);
+            effect->process = gate_process;
+            effect->set_param = gate_set_param;
+            effect->reset = gate_reset;
+            effect->destroy = gate_destroy;
+            break;
+        case TONEWIRE_EFFECT_OVERDRIVE:
+            effect->state = drive_create(sample_rate);
+            effect->process = drive_process;
+            effect->set_param = drive_set_param;
+            effect->reset = drive_reset;
+            effect->destroy = drive_destroy;
+            break;
         default:
             free(effect);
             return NULL;
@@ -320,6 +581,16 @@ tonewire_effect *tonewire_effect_create(int type, double sample_rate) {
         return NULL;
     }
     return effect;
+}
+
+int tonewire_effect_param_count(int type) {
+    switch (type) {
+        case TONEWIRE_EFFECT_REVERB: return 4;
+        case TONEWIRE_EFFECT_DELAY: return 4;
+        case TONEWIRE_EFFECT_GATE: return 2;
+        case TONEWIRE_EFFECT_OVERDRIVE: return 3;
+        default: return 0;
+    }
 }
 
 void tonewire_effect_process(tonewire_effect *effect, float *left, float *right, int frames) {

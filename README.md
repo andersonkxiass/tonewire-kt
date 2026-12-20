@@ -21,6 +21,9 @@ control path - open, set a gain, read a meter - through JNA.
 - An effect chain of two slots, amp then cabinet, running
   [Neural Amp Modeler](https://github.com/sdatkinson/NeuralAmpModelerCore) captures
   (`.nam`) and impulse responses (`.wav`); models swap without a lock or a click.
+- Up to eight pedals around the amp: before it (mono, on the guitar) or after the cabinet
+  (stereo). A pedal is a built-in effect (noise gate, overdrive, delay, reverb) or a CLAP
+  plugin, yours included; parameters reach the audio thread through a queue.
 - An output limiter (peaks held under -1 dBFS, no lookahead), so the volume can go above
   unity without clipping.
 - Restores any device sample rate it changed, on close.
@@ -34,7 +37,40 @@ control path - open, set a gain, read a meter - through JNA.
 - The synth is the caller's: the engine takes a FluidSynth handle and its functions at
   runtime, and neither links nor ships FluidSynth.
 
-**Offline** (Kotlin `NamModel`): runs a `.nam` model over a buffer, for tests and tools.
+**Offline** (Kotlin `NamModel`, `OfflineEffect`): runs a `.nam` model or a built-in effect
+over a buffer, for tests and tools.
+
+## Pedals
+
+```kotlin
+stream.setPedal(0, BuiltInEffect.GATE, PedalPosition.PRE, floatArrayOf(-55f, 80f))
+stream.setPedal(1, BuiltInEffect.OVERDRIVE, PedalPosition.PRE, floatArrayOf(0.6f, 0.5f, 0.5f))
+stream.setPedalParam(1, DriveParam.GAIN, 0.8f)
+
+ClapPlugins.setSearchPath("/path/to/tonewire-kt/plugins/build")   // optional extra folder
+val params = stream.setPedalPlugin(2, "io.github.andersonkxiass.tonewire.drive", PedalPosition.PRE)
+stream.setPedalParam(2, params.first().id, 0.7f)
+```
+
+A CLAP pedal runs in the app's process: a plugin that crashes takes the app with it.
+
+## Writing plugins
+
+`plugins/pedals/` builds the engine's gate and overdrive as CLAP plugins, from the same
+`native/tonewire_effects.c` the live chain runs, so they sound the same in a DAW and in
+the app. It is a template for your own: add the DSP as a `tonewire_effect` in
+`tonewire_effects.c`, then a table entry (descriptor, parameters, effect type) in
+`tonewire_pedals_clap.c`.
+
+```
+plugins/build-pedals-clap-macos.sh            # -> plugins/build/Tonewire Pedals.clap
+plugins/build-pedals-clap-macos.sh --install  # and copy to ~/Library/Audio/Plug-Ins/CLAP
+plugins/test-pedals-clap-macos.sh             # build, then check it from a minimal host
+```
+
+The bundle is signed ad hoc, which is enough on the Mac that built it. To give it to
+someone else, sign it with a Developer ID and notarize it. For VST3 and AU, wrap the same
+binary with [clap-wrapper](https://github.com/free-audio/clap-wrapper).
 
 ## Use it from Gradle
 

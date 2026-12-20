@@ -23,6 +23,9 @@ extern "C" {
 enum {
     TONEWIRE_EFFECT_REVERB = 1,
     TONEWIRE_EFFECT_DELAY = 2,
+    /* Guitar pedals: what goes in front of an amp. */
+    TONEWIRE_EFFECT_GATE = 3,
+    TONEWIRE_EFFECT_OVERDRIVE = 4,
     /* A hosted plugin, built by tonewire_clap.c rather than the registry below. It fills
      * in the same vtable, which is the whole reason inserts were shaped this way. */
     TONEWIRE_EFFECT_CLAP = 100,
@@ -45,8 +48,21 @@ enum {
     TONEWIRE_DELAY_MIX = 0,       /* 0 dry .. 1 wet */
     TONEWIRE_DELAY_TIME_MS = 1,   /* 1 .. 2000 */
     TONEWIRE_DELAY_FEEDBACK = 2,  /* 0 .. 0.95 */
-    TONEWIRE_DELAY_SPREAD = 3     /* 0 .. 1, right channel offset for ping-pong feel */
+    TONEWIRE_DELAY_SPREAD = 3,    /* 0 .. 1, right channel offset for ping-pong feel */
+
+    /* Noise gate */
+    TONEWIRE_GATE_THRESHOLD_DB = 0, /* -90 .. 0; opens above, closes 6 dB below */
+    TONEWIRE_GATE_RELEASE_MS = 1,   /* 5 .. 1000, how long the tail takes to fade */
+
+    /* Overdrive */
+    TONEWIRE_DRIVE_GAIN = 0,      /* 0 .. 1, 0 to 45 dB into the clipper */
+    TONEWIRE_DRIVE_TONE = 1,      /* 0 dark .. 1 bright */
+    TONEWIRE_DRIVE_LEVEL = 2      /* 0 .. 1, -24 to +6 dB out */
 };
+
+/* How many parameters an effect type has, so a caller can size a settings array. 0 for a
+ * type that is unknown or that is not built in (a hosted plugin asks the plugin). */
+int tonewire_effect_param_count(int type);
 
 /*
  * One insert. `state` is the effect's own data; the function pointers are its behaviour.

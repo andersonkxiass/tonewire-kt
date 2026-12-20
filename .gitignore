@@ -7,3 +7,5 @@ local.properties
 .DS_Store
 # Fetched by native/fetch-nam-sources.sh (pinned commits), not vendored.
 native/vendor/nam-deps/
+# Built by plugins/build-pedals-clap-macos.sh.
+plugins/build/

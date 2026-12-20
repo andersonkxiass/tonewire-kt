@@ -11,6 +11,8 @@
 #include "tonewire_live.h"
 #include "tonewire_nam.h"
 #include "tonewire_limiter.h"
+#include "tonewire_effects.h"
+#include "tonewire_clap.h"
 
 #include <AudioToolbox/AudioToolbox.h>
 #include <CoreAudio/CoreAudio.h>
@@ -18,6 +20,7 @@
 #include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -33,6 +36,7 @@
 /* Power of two, so indices mask rather than divide. */
 #define TAP_CAPACITY (1 << 15)
 #define RING_CAPACITY (1 << 14)
+#define PARAM_QUEUE (1 << 8)
 
 /* ---- Small helpers ------------------------------------------------------------- */
 
@@ -224,6 +228,23 @@ typedef struct {
     float normalize;
 } live_model;
 
+/* A pedal: an effect and where it sits. Immutable once published; replaced whole. */
+typedef struct {
+    tonewire_effect *effect;
+    int position;
+    /* Unique per pedal ever made on this stream, so a parameter queued for a pedal that
+     * has since been replaced is recognised and dropped rather than sent to its successor. */
+    uint32_t generation;
+} live_pedal;
+
+/* A parameter change on its way from the control thread to the audio thread. */
+typedef struct {
+    int pedal;
+    uint32_t generation;
+    int param;
+    float value;
+} live_param;
+
 struct tonewire_live {
     AudioUnit in_unit;   /* Input side; also the output when both are one device. */
     AudioUnit out_unit;  /* Output side, only in the ring path (two devices, no aggregate). */
@@ -269,6 +290,17 @@ struct tonewire_live {
     /* The chain: amp then cabinet. Swapped whole by the control thread; see retire(). */
     _Atomic(live_model *) slot[TONEWIRE_LIVE_SLOTS];
     _Atomic int slot_bypass[TONEWIRE_LIVE_SLOTS];
+    /* Pedals before the amp and after the cabinet; see tonewire_live.h. */
+    _Atomic(live_pedal *) pedal[TONEWIRE_LIVE_PEDALS];
+    _Atomic int pedal_bypass[TONEWIRE_LIVE_PEDALS];
+    uint32_t pedal_generation; /* control thread only */
+    /* Parameter changes: control thread writes, audio thread applies. */
+    live_param params[PARAM_QUEUE];
+    _Atomic uint32_t params_write;
+    _Atomic uint32_t params_read;
+    /* The right channel a mono pedal is handed and whose output is thrown away. */
+    float pedal_scratch[LIVE_MAX_FRAMES];
+
     /* 1 while pull_input runs, and a count of the times it has finished: what tells the
      * control thread that a model it swapped out is no longer being read. */
     _Atomic int in_callback;
@@ -319,17 +351,53 @@ static void flush_denormals(void) {
 #endif
 }
 
-/* True if any slot holds a model that is not bypassed. */
-static int chain_active(tonewire_live *live) {
+/* The pedal at `i` if it is in `position` and not bypassed, else NULL. */
+static live_pedal *active_pedal(tonewire_live *live, int i, int position) {
+    live_pedal *p = atomic_load(&live->pedal[i]);
+    if (!p || p->position != position) return NULL;
+    if (atomic_load_explicit(&live->pedal_bypass[i], memory_order_relaxed)) return NULL;
+    return p;
+}
+
+/* True if anything runs on the mono signal: a model that is not bypassed, or a PRE pedal. */
+static int mono_chain_active(tonewire_live *live) {
     for (int i = 0; i < TONEWIRE_LIVE_SLOTS; i++) {
         if (atomic_load(&live->slot[i]) && !atomic_load_explicit(&live->slot_bypass[i], memory_order_relaxed)) return 1;
+    }
+    for (int i = 0; i < TONEWIRE_LIVE_PEDALS; i++) {
+        if (active_pedal(live, i, TONEWIRE_LIVE_PRE)) return 1;
     }
     return 0;
 }
 
-/* Runs the chain over live->mono, and records what share of the block it cost. */
-static void run_chain(tonewire_live *live, UInt32 frames) {
-    const uint64_t start = mach_absolute_time();
+/* Applies the parameter changes queued since the last block, to pedals that still exist. */
+static void apply_params(tonewire_live *live) {
+    uint32_t r = atomic_load_explicit(&live->params_read, memory_order_relaxed);
+    const uint32_t w = atomic_load_explicit(&live->params_write, memory_order_acquire);
+    for (; r != w; r++) {
+        const live_param *cmd = &live->params[r & (PARAM_QUEUE - 1)];
+        live_pedal *p = atomic_load(&live->pedal[cmd->pedal]);
+        if (p && p->generation == cmd->generation) tonewire_effect_set_param(p->effect, cmd->param, cmd->value);
+    }
+    atomic_store_explicit(&live->params_read, r, memory_order_release);
+}
+
+/* Runs the pedals at PRE over live->mono. Returns 1 if any ran. */
+static int run_pre_pedals(tonewire_live *live, UInt32 frames) {
+    int ran = 0;
+    for (int i = 0; i < TONEWIRE_LIVE_PEDALS; i++) {
+        live_pedal *p = active_pedal(live, i, TONEWIRE_LIVE_PRE);
+        if (!p) continue;
+        /* Effects are stereo; a mono one is handed a copy as its right side. */
+        memcpy(live->pedal_scratch, live->mono, frames * sizeof(float));
+        tonewire_effect_process(p->effect, live->mono, live->pedal_scratch, (int)frames);
+        ran = 1;
+    }
+    return ran;
+}
+
+/* Runs the amp and cabinet models over live->mono. Returns 1 if any ran. */
+static int run_models(tonewire_live *live, UInt32 frames) {
     int ran = 0;
     for (int i = 0; i < TONEWIRE_LIVE_SLOTS; i++) {
         live_model *m = atomic_load(&live->slot[i]);
@@ -340,6 +408,40 @@ static void run_chain(tonewire_live *live, UInt32 frames) {
         }
         ran = 1;
     }
+    return ran;
+}
+
+/* Runs the pedals at POST over live->mono (left) and live->right. Returns 1 if any ran. */
+static int run_post_pedals(tonewire_live *live, UInt32 frames) {
+    int ran = 0;
+    for (int i = 0; i < TONEWIRE_LIVE_PEDALS; i++) {
+        live_pedal *p = active_pedal(live, i, TONEWIRE_LIVE_POST);
+        if (!p) continue;
+        tonewire_effect_process(p->effect, live->mono, live->right, (int)frames);
+        ran = 1;
+    }
+    return ran;
+}
+
+/*
+ * Everything between the input gain and the output: PRE pedals and the models on the
+ * mono guitar, then POST pedals in stereo. Records what share of the block it cost.
+ */
+static void run_chain(tonewire_live *live, UInt32 frames, int stereo) {
+    apply_params(live);
+    const uint64_t start = mach_absolute_time();
+    int ran = 0;
+    if (mono_chain_active(live)) {
+        /* The models are mono: a stereo input is summed into them, and the result
+         * played on both sides. */
+        if (stereo) {
+            for (UInt32 i = 0; i < frames; i++) live->mono[i] = 0.5f * (live->mono[i] + live->right[i]);
+        }
+        ran |= run_pre_pedals(live, frames);
+        ran |= run_models(live, frames);
+        memcpy(live->right, live->mono, frames * sizeof(float));
+    }
+    ran |= run_post_pedals(live, frames);
     if (!ran || live->sample_rate <= 0) return;
     const double spent = (double)(mach_absolute_time() - start) * live->seconds_per_tick;
     const double budget = frames / live->sample_rate;
@@ -350,7 +452,7 @@ static int pull_input(tonewire_live *live, AudioUnitRenderActionFlags *flags,
                       const AudioTimeStamp *time, UInt32 frames) {
     if (frames > LIVE_MAX_FRAMES) frames = LIVE_MAX_FRAMES;
     /* Sequentially consistent on purpose: retire() relies on this store being ordered
-     * before the slot loads in run_chain. */
+     * before the slot and pedal loads in run_chain. */
     atomic_store(&live->in_callback, 1);
     flush_denormals();
     for (UInt32 i = 0; i < live->in_list->mNumberBuffers; i++) {
@@ -388,15 +490,7 @@ static int pull_input(tonewire_live *live, AudioUnitRenderActionFlags *flags,
     atomic_peak(&live->in_peak, peak);
     if (peak >= 0.999f) atomic_fetch_add_explicit(&live->clips, 1, memory_order_relaxed);
 
-    if (chain_active(live)) {
-        /* The models are mono: a stereo input is summed into them, and the result
-         * played on both sides. */
-        if (stereo) {
-            for (UInt32 i = 0; i < frames; i++) live->mono[i] = 0.5f * (live->mono[i] + live->right[i]);
-        }
-        run_chain(live, frames);
-        memcpy(live->right, live->mono, frames * sizeof(float));
-    }
+    run_chain(live, frames, stereo);
 
     atomic_fetch_add(&live->epoch, 1);
     atomic_store(&live->in_callback, 0);
@@ -634,6 +728,13 @@ void tonewire_live_close(tonewire_live *live) {
         if (m) {
             tonewire_nam_free(m->model);
             free(m);
+        }
+    }
+    for (int i = 0; i < TONEWIRE_LIVE_PEDALS; i++) {
+        live_pedal *p = atomic_exchange(&live->pedal[i], NULL);
+        if (p) {
+            tonewire_effect_destroy(p->effect);
+            free(p);
         }
     }
     free(live->in_list);
@@ -912,17 +1013,28 @@ int tonewire_live_read_tap(tonewire_live *live, float *dst, int capacity) {
  * may hold the old one, and is done with it once the epoch moves. Should the audio thread
  * stall for a whole second, the model is leaked rather than freed under it.
  */
-static void retire(tonewire_live *live, live_model *old) {
-    if (!old) return;
+static int wait_until_unused(tonewire_live *live) {
     if (atomic_load(&live->in_callback)) {
         const uint32_t epoch = atomic_load(&live->epoch);
         int waited = 0;
         while (atomic_load(&live->in_callback) && atomic_load(&live->epoch) == epoch) {
-            if (++waited > 1000) return; /* leak: see above */
+            if (++waited > 1000) return 0; /* leak: see above */
             usleep(1000);
         }
     }
+    return 1;
+}
+
+static void retire(tonewire_live *live, live_model *old) {
+    if (!old || !wait_until_unused(live)) return;
     tonewire_nam_free(old->model);
+    free(old);
+}
+
+/* The same for a pedal: the audio thread loads pedals in the same callback as models. */
+static void retire_pedal(tonewire_live *live, live_pedal *old) {
+    if (!old || !wait_until_unused(live)) return;
+    tonewire_effect_destroy(old->effect);
     free(old);
 }
 
@@ -964,4 +1076,94 @@ int tonewire_live_slot_info(tonewire_live *live, int slot, double *expected_rate
 
 float tonewire_live_dsp_load(tonewire_live *live) {
     return live ? bits_float(atomic_exchange(&live->dsp_load, 0)) : 0.f;
+}
+
+/* ---- Pedals ----------------------------------------------------------------------- */
+
+static int valid_pedal(tonewire_live *live, int pedal) {
+    return live && pedal >= 0 && pedal < TONEWIRE_LIVE_PEDALS;
+}
+
+/* Publishes `effect` (or nothing, when NULL) in `pedal`, and frees what was there. */
+static int install_pedal(tonewire_live *live, int pedal, tonewire_effect *effect, int position) {
+    live_pedal *next = NULL;
+    if (effect) {
+        next = calloc(1, sizeof *next);
+        if (!next) {
+            tonewire_effect_destroy(effect);
+            return -1;
+        }
+        next->effect = effect;
+        next->position = position == TONEWIRE_LIVE_POST ? TONEWIRE_LIVE_POST : TONEWIRE_LIVE_PRE;
+        next->generation = ++live->pedal_generation;
+    }
+    live_pedal *old = atomic_exchange(&live->pedal[pedal], next);
+    retire_pedal(live, old);
+    return 0;
+}
+
+int tonewire_live_set_pedal(tonewire_live *live, int pedal, int type, int position,
+                          const float *params, int param_count) {
+    if (!valid_pedal(live, pedal)) return -1;
+    if (type == 0) return install_pedal(live, pedal, NULL, position);
+    tonewire_effect *effect = tonewire_effect_create(type, live->sample_rate);
+    if (!effect) return -1;
+    /* Not yet shared with the audio thread: safe to set directly, and the pedal's first
+     * block already plays with the player's settings. */
+    for (int i = 0; params && i < param_count; i++) tonewire_effect_set_param(effect, i, params[i]);
+    tonewire_effect_reset(effect);
+    return install_pedal(live, pedal, effect, position);
+}
+
+int tonewire_live_set_pedal_plugin(tonewire_live *live, int pedal, const char *plugin_id, int position,
+                                 char *error, int error_capacity) {
+    if (error && error_capacity > 0) error[0] = 0;
+    if (!valid_pedal(live, pedal)) return -1;
+    if (!plugin_id || !plugin_id[0]) return install_pedal(live, pedal, NULL, position);
+    tonewire_effect *effect = tonewire_clap_create(plugin_id, live->sample_rate, LIVE_MAX_FRAMES);
+    if (!effect) {
+        if (error && error_capacity > 0) {
+            snprintf(error, (size_t)error_capacity, "CLAP plugin %s could not be found, created or activated", plugin_id);
+        }
+        return -1;
+    }
+    return install_pedal(live, pedal, effect, position);
+}
+
+void tonewire_live_set_pedal_param(tonewire_live *live, int pedal, int param, float value) {
+    if (!valid_pedal(live, pedal)) return;
+    /* Read on the control thread, the only one that replaces pedals. */
+    live_pedal *p = atomic_load(&live->pedal[pedal]);
+    if (!p) return;
+    const uint32_t w = atomic_load_explicit(&live->params_write, memory_order_relaxed);
+    const uint32_t r = atomic_load_explicit(&live->params_read, memory_order_acquire);
+    /* Full: the audio thread is not running (or a knob is being spun faster than blocks
+     * go by). Dropping is safe; the next change carries the latest value. */
+    if (w - r >= PARAM_QUEUE) return;
+    live->params[w & (PARAM_QUEUE - 1)] = (live_param){pedal, p->generation, param, value};
+    atomic_store_explicit(&live->params_write, w + 1, memory_order_release);
+}
+
+void tonewire_live_set_pedal_bypass(tonewire_live *live, int pedal, int bypass) {
+    if (valid_pedal(live, pedal)) atomic_store(&live->pedal_bypass[pedal], bypass ? 1 : 0);
+}
+
+int tonewire_live_pedal_type(tonewire_live *live, int pedal) {
+    if (!valid_pedal(live, pedal)) return 0;
+    live_pedal *p = atomic_load(&live->pedal[pedal]);
+    return p ? p->effect->type : 0;
+}
+
+int tonewire_live_pedal_param_count(tonewire_live *live, int pedal) {
+    if (!valid_pedal(live, pedal)) return 0;
+    live_pedal *p = atomic_load(&live->pedal[pedal]);
+    return p ? (int)tonewire_clap_param_count(p->effect) : 0;
+}
+
+int tonewire_live_pedal_param_info(tonewire_live *live, int pedal, int index, uint32_t *id, char *name,
+                                 double *min, double *max, double *default_value) {
+    if (!valid_pedal(live, pedal) || index < 0) return -1;
+    live_pedal *p = atomic_load(&live->pedal[pedal]);
+    if (!p) return -1;
+    return tonewire_clap_param_info(p->effect, (uint32_t)index, id, name, min, max, default_value);
 }

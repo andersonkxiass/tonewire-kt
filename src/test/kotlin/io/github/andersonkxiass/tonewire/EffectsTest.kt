@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: MIT
+package io.github.andersonkxiass.tonewire
+
+import java.io.File
+import kotlin.io.path.createTempDirectory
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.random.Random
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/**
+ * The built-in pedals, run offline through the same C the live chain runs, and the CLAP
+ * scan against the fixture plugin. No device is opened.
+ */
+class EffectsTest {
+
+    private val rate = 48000.0
+
+    private fun available(): Boolean {
+        if (!OfflineEffect.isAvailable) println("[skip] no audio engine library for this platform")
+        return OfflineEffect.isAvailable
+    }
+
+    private fun sine(freq: Double, amplitude: Float, frames: Int = rate.toInt()) =
+        FloatArray(frames) { (amplitude * sin(2 * PI * freq * it / rate)).toFloat() }
+
+    private fun rms(x: FloatArray, from: Int = 0, to: Int = x.size): Double =
+        sqrt((from until to).sumOf { x[it].toDouble() * x[it] } / (to - from))
+
+    /** Amplitude of [freq] in [x] over [from] until the end, by a single DFT bin. */
+    private fun magnitude(x: FloatArray, freq: Double, from: Int): Double {
+        var re = 0.0
+        var im = 0.0
+        for (i in from until x.size) {
+            re += x[i] * cos(2 * PI * freq * i / rate)
+            im += x[i] * sin(2 * PI * freq * i / rate)
+        }
+        return 2 * sqrt(re * re + im * im) / (x.size - from)
+    }
+
+    /** Runs in blocks, as the audio thread would. */
+    private fun OfflineEffect.run(left: FloatArray, right: FloatArray = left.copyOf(), block: Int = 128) {
+        var i = 0
+        while (i < left.size) {
+            val n = minOf(block, left.size - i)
+            val l = left.copyOfRange(i, i + n)
+            val r = right.copyOfRange(i, i + n)
+            process(l, r)
+            l.copyInto(left, i)
+            r.copyInto(right, i)
+            i += n
+        }
+    }
+
+    @Test
+    fun gateLetsANoteThroughAndSilencesTheHissAfterIt() {
+        if (!available()) return
+        val random = Random(1)
+        val frames = rate.toInt()
+        val noteEnd = frames / 4
+        val signal = FloatArray(frames) { i ->
+            val note = if (i < noteEnd) 0.3f * sin(2 * PI * 220 * i / rate).toFloat() else 0f
+            note + 0.0003f * (random.nextFloat() * 2 - 1) // hiss at about -75 dBFS
+        }
+        val hissIn = rms(signal, frames * 3 / 4)
+        OfflineEffect.create(BuiltInEffect.GATE, rate).use { gate ->
+            gate.setParam(GateParam.THRESHOLD_DB, -50f)
+            gate.run(signal)
+        }
+        assertEquals(0.212, rms(signal, 2000, noteEnd), 0.01, "the note passes untouched")
+        assertTrue(rms(signal, frames * 3 / 4) < hissIn / 100, "the hiss after it is gated by more than 40 dB")
+    }
+
+    @Test
+    fun driveAddsHarmonicsThatGrowWithGain() {
+        if (!available()) return
+        fun thirdHarmonicRatio(gain: Float): Double {
+            val x = sine(220.0, 0.1f)
+            OfflineEffect.create(BuiltInEffect.OVERDRIVE, rate).use { drive ->
+                drive.setParam(DriveParam.GAIN, gain)
+                drive.setParam(DriveParam.TONE, 1f)
+                drive.reset()
+                drive.run(x)
+            }
+            val from = x.size / 2
+            return magnitude(x, 660.0, from) / magnitude(x, 220.0, from)
+        }
+        val low = thirdHarmonicRatio(0f)
+        val high = thirdHarmonicRatio(1f)
+        println("[drive] 3rd harmonic / fundamental: gain 0 $low, gain 1 $high")
+        assertTrue(high > 0.1, "full gain clips hard")
+        assertTrue(high > low * 3, "more gain, more distortion")
+    }
+
+    @Test
+    fun driveKeepsAliasingWellBelowTheNote() {
+        if (!available()) return
+        // A high note driven hard: its 7th harmonic (49 kHz) would fold to 1 kHz without
+        // oversampling, a pitch that has nothing to do with the note.
+        val x = sine(7000.0, 0.3f)
+        OfflineEffect.create(BuiltInEffect.OVERDRIVE, rate).use { drive ->
+            drive.setParam(DriveParam.GAIN, 1f)
+            drive.setParam(DriveParam.TONE, 1f)
+            drive.reset()
+            drive.run(x)
+        }
+        val from = x.size / 2
+        val fundamental = magnitude(x, 7000.0, from)
+        val alias = magnitude(x, 1000.0, from)
+        assertTrue(alias < fundamental / 20, "alias at 1 kHz is more than 26 dB down (was ${alias / fundamental})")
+    }
+
+    @Test
+    fun driveOutputStaysFiniteAndBounded() {
+        if (!available()) return
+        val x = FloatArray(rate.toInt()) { if (it % 2000 < 1000) 1f else -1f } // full-scale square
+        OfflineEffect.create(BuiltInEffect.OVERDRIVE, rate).use { drive ->
+            drive.setParam(DriveParam.GAIN, 1f)
+            drive.setParam(DriveParam.LEVEL, 1f)
+            drive.run(x)
+        }
+        assertTrue(x.all { it.isFinite() && abs(it) < 4f })
+    }
+
+    /**
+     * A bundle whose executable is not named after it - "Renamed Gain.clap" holding
+     * Contents/MacOS/TonewireTestGain, as its Info.plist says. Common in real plugins
+     * ("My Plugin.clap" with "MyPlugin" inside); the host must go by the Info.plist.
+     */
+    @Test
+    fun scanFindsABundleWhoseExecutableHasAnotherName() {
+        if (!available()) return
+        val dir = createTempDirectory("clap-renamed").toFile()
+        try {
+            File("native/testdata/TonewireTestGain.clap").copyRecursively(File(dir, "Renamed Gain.clap"))
+            ClapPlugins.setSearchPath(dir.absolutePath)
+            val found = ClapPlugins.scan()
+            assertTrue(found.any { it.id == "io.github.andersonkxiass.tonewire.test.gain" }, "found: $found")
+        } finally {
+            ClapPlugins.setSearchPath(null)
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun scanFindsTheFixturePlugin() {
+        if (!available()) return
+        ClapPlugins.setSearchPath(File("native/testdata").absolutePath)
+        try {
+            val found = ClapPlugins.scan()
+            assertTrue(found.any { it.id == "io.github.andersonkxiass.tonewire.test.gain" }, "found: $found")
+        } finally {
+            ClapPlugins.setSearchPath(null)
+        }
+    }
+}
