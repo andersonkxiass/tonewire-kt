@@ -9,3 +9,5 @@ local.properties
 native/vendor/nam-deps/
 # Built by plugins/build-pedals-clap-macos.sh.
 plugins/build/
+# Objects kept between native builds (native/Makefile).
+native/build/
