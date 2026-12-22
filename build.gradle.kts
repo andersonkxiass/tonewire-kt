@@ -18,4 +18,8 @@ dependencies {
 
 tasks.test {
     useJUnit()
+    // FluidSynthPlaybackTest runs only when given a FluidSynth and a SoundFont; pass them on.
+    listOf("tonewire.test.fluidsynth", "tonewire.test.soundfont").forEach { key ->
+        System.getProperty(key)?.let { systemProperty(key, it) }
+    }
 }

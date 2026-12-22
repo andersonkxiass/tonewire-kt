@@ -28,7 +28,7 @@ control path - open, set a gain, read a meter - through JNA.
   unity without clipping.
 - Restores any device sample rate it changed, on close.
 
-**Playback** (`tonewire_engine.h`)
+**Playback** (`tonewire_engine.h`, Kotlin `PlaybackEngine`)
 - A CoreAudio output, a sample-accurate event queue into a SoundFont synth, strips with
   gain, pan, mute, solo, inserts and meters; offline stem rendering.
 - Built-in insert effects (reverb, echo) and CLAP and VST3 plugins, hosted in a child
@@ -104,6 +104,47 @@ LiveAudio.open(input, 0, output, bufferFrames = 128, sampleRate = 48000.0).use {
 
 A macOS app that opens input needs `NSMicrophoneUsageDescription` in its Info.plist.
 
+## Playback
+
+The engine plays a FluidSynth instance you made and loaded SoundFonts into; tonewire
+neither links nor ships FluidSynth. Give each MIDI channel its own stereo pair
+(`synth.audio-groups` and `synth.audio-channels` = the channel count) and every channel
+becomes a mixer strip.
+
+```kotlin
+// synth: a fluid_synth_t* from your own FluidSynth binding
+val engine = PlaybackEngine.create(
+    FluidSynthRef(Pointer.nativeValue(synth), "/path/to/libfluidsynth.dylib"),
+    channels = 16,
+)
+engine.start()
+
+val now = engine.samplePosition + 4410          // 100 ms ahead of the clock
+engine.schedule(
+    longArrayOf(now, now + 44100),
+    intArrayOf(MidiEvent.noteOn(0, 60, 100), MidiEvent.noteOff(0, 60)),
+)
+engine.setGain(0, 0.8f)
+engine.setInsert(PlaybackEngine.MASTER, 0, BuiltInEffect.REVERB)
+engine.setInstrument(9, "com.vendor.drums")     // a CLAP or VST3 instrument takes channel 10
+```
+
+Events land on the sample they were queued for. Program and bank changes are not events
+the engine carries: make them on the synth. To export, stop the device and render
+offline; each strip's stem is captured on its way into the mix, so the stems sum to it:
+
+```kotlin
+engine.stop()
+engine.OfflineRender(1024).use { render ->
+    render.render(1024)
+    val mix = render.masterLeft(1024)
+    val piano = render.stemLeft(0, 1024)
+}
+```
+
+`Vst3Plugins.scan()` and `ClapPlugins.scan()` list what can go in a slot, and
+`PlaybackEngine.isolatePlugins(true)` runs plugins loaded afterwards in a child process each.
+
 ## Native build
 
 The prebuilt `libtonewire.dylib` and `tonewire-plugin-host` (arm64 and x86_64) are in
@@ -113,6 +154,7 @@ The prebuilt `libtonewire.dylib` and `tonewire-plugin-host` (arm64 and x86_64) a
 native/build-tonewire-macos.sh        # the library (~6 min: the NAM sources are C++20)
 native/build-plugin-host-macos.sh     # the plugin host child process
 native/build-clap-test-plugin-macos.sh  # the CLAP fixture the tests load
+native/build-test-synth-macos.sh      # the stand-in synth the playback tests drive
 ```
 
 Requires the Xcode command line tools. The first build fetches the Neural Amp Modeler core
@@ -127,6 +169,14 @@ with AVX2 and FMA (about 25% less CPU), so it needs a Haswell or later Intel Mac
 
 The live-audio tests list the real devices and open a route only when microphone access
 was already granted; they never trigger the system's permission prompt.
+
+The playback tests render offline against a stand-in synth, and open the output device once
+(playing silence). To also run them against a real FluidSynth and SoundFont:
+
+```
+./gradlew test -Dtonewire.test.fluidsynth=/path/libfluidsynth.dylib \
+               -Dtonewire.test.soundfont=/path/bank.sf2
+```
 
 ## License
 
