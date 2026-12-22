@@ -91,8 +91,14 @@ class OfflineEffect private constructor(private val lib: TonewireEffectsLib, pri
     /** Runs [left] and [right] (the same length) through the effect, in place. */
     fun process(left: FloatArray, right: FloatArray) {
         require(left.size == right.size) { "left and right differ in length" }
+        process(left, right, left.size)
+    }
+
+    /** Runs the first [frames] samples of [left] and [right], in place: for a buffer larger than the block. */
+    fun process(left: FloatArray, right: FloatArray, frames: Int) {
+        require(frames in 0..minOf(left.size, right.size)) { "frames $frames exceeds the buffers" }
         val h = handle ?: return
-        lib.tonewire_effect_process(h, left, right, left.size)
+        if (frames > 0) lib.tonewire_effect_process(h, left, right, frames)
     }
 
     /** Drops delay lines and envelopes, keeping the settings. */
