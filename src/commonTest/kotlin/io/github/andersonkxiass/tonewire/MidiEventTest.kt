@@ -27,6 +27,13 @@ class MidiEventTest {
     }
 
     @Test
+    fun aProgramChangeCarriesTheDrumBank() {
+        // TONEWIRE_PROGRAM_CHANGE = 5; the GM drum bank 128 does not fit seven bits but fits eight.
+        assertEquals(0x05_09_80_00, MidiEvent.programChange(channel = 9, bank = 128, program = 0))
+        assertEquals(MidiEvent.PROGRAM_CHANGE, MidiEvent.typeOf(MidiEvent.programChange(2, 0, 33)))
+    }
+
+    @Test
     fun theEffectCodesMatchTheCEnum() {
         // tonewire_effects.h: REVERB=1, DELAY=2, GATE=3, OVERDRIVE=4.
         assertEquals(listOf(1, 2, 3, 4), BuiltInEffect.entries.map { it.code })

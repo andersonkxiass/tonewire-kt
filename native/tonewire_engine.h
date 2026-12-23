@@ -24,6 +24,7 @@ extern "C" {
 void *tonewire_engine_create(void *synth, void *process_fn, void *noteon_fn, void *noteoff_fn, void *cc_fn, void *bend_fn, void *all_notes_off_fn, int strips, int fx_pairs, int capacity, double sample_rate);
 void *tonewire_engine_create_with_synth(const tonewire_synth *synth, int strips, int fx_pairs, int capacity, double sample_rate);
 int tonewire_engine_schedule(void *handle, const int64_t *times, const int32_t *messages, int count);
+int tonewire_engine_send(void *handle, const int32_t *messages, int count);
 void tonewire_engine_clear_events(void *handle);
 int tonewire_engine_insert_slots(void);
 int tonewire_engine_render_offline(void *handle, int frames, float **stems, float *master_l, float *master_r, float *fx_l, float *fx_r);

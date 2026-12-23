@@ -32,6 +32,9 @@ typedef struct tonewire_synth {
     void (*control_change)(void *context, int channel, int controller, int value);
     void (*pitch_bend)(void *context, int channel, int value); /* 0..16383, 8192 centre */
     void (*all_notes_off)(void *context, int channel);
+    /* Bank (0..255, so the GM drum bank 128 fits) then program. NULL where the synth
+     * takes program changes some other way. */
+    void (*program_change)(void *context, int channel, int bank, int program);
 
     /* Frees `context` when the engine is destroyed. NULL if the caller owns it. */
     void (*release)(void *context);

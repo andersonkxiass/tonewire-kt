@@ -49,12 +49,12 @@ class FluidSynthRef(val address: Long, val library: String = "fluidsynth") {
  *
  * Starts with the device stopped: call [start] to hear it, or render with [OfflineRender].
  */
-class PlaybackEngine private constructor(
+actual class PlaybackEngine private constructor(
     private val lib: TonewirePlaybackLib,
     private var handle: Pointer?,
     /** Strips with a MIDI channel: what notes are addressed to and instruments sit on. */
-    val channels: Int,
-    val sampleRate: Double,
+    actual val channels: Int,
+    actual val sampleRate: Double,
     /** The most frames one block can hold, whether from the device or [OfflineRender]. */
     val blockCapacity: Int,
 ) : AutoCloseable {
@@ -62,50 +62,50 @@ class PlaybackEngine private constructor(
     private val engine: Pointer get() = handle ?: throw IllegalStateException("engine is closed")
 
     /** Every strip: the channels, then the pool that multi-output instruments draw on. */
-    val strips: Int = lib.tonewire_engine_strip_count(engine)
+    actual val strips: Int = lib.tonewire_engine_strip_count(engine)
 
-    var isRunning: Boolean = false
-        private set
+    private var running = false
+    actual val isRunning: Boolean get() = running
 
     /** Opens the default output device and starts rendering. No-op if already running. */
-    fun start() {
+    actual fun start() {
         if (isRunning) return
         if (lib.tonewire_engine_start(engine) != 0) throw PlaybackException("the output device would not open")
-        isRunning = true
+        running = true
     }
 
     /** Closes the device. Queued events and the clock stay where they are. */
-    fun stop() {
+    actual fun stop() {
         lib.tonewire_engine_stop(engine)
-        isRunning = false
+        running = false
     }
 
     // ---- mixer ----------------------------------------------------------------------
 
     /** Linear; 1 is unity. */
-    fun setGain(strip: Int, value: Float) = lib.tonewire_engine_set_gain(engine, strip, value)
+    actual fun setGain(strip: Int, value: Float) = lib.tonewire_engine_set_gain(engine, strip, value)
 
     /** -1 left .. 1 right. Unity at centre: panning attenuates the far side only. */
-    fun setPan(strip: Int, value: Float) = lib.tonewire_engine_set_pan(engine, strip, value)
-    fun setMuted(strip: Int, muted: Boolean) = lib.tonewire_engine_set_muted(engine, strip, if (muted) 1 else 0)
+    actual fun setPan(strip: Int, value: Float) = lib.tonewire_engine_set_pan(engine, strip, value)
+    actual fun setMuted(strip: Int, muted: Boolean) = lib.tonewire_engine_set_muted(engine, strip, if (muted) 1 else 0)
 
     /** While any strip is soloed, only soloed strips are heard. */
-    fun setSoloed(strip: Int, soloed: Boolean) = lib.tonewire_engine_set_soloed(engine, strip, if (soloed) 1 else 0)
+    actual fun setSoloed(strip: Int, soloed: Boolean) = lib.tonewire_engine_set_soloed(engine, strip, if (soloed) 1 else 0)
 
-    var masterGain: Float
+    actual var masterGain: Float
         get() = lib.tonewire_engine_get_master_gain(engine)
         set(value) = lib.tonewire_engine_set_master_gain(engine, value)
 
     /** The strip's peak over the last block, post-fader, linear. */
-    fun peak(strip: Int): Float = lib.tonewire_engine_peak(engine, strip)
-    val masterPeak: Float get() = lib.tonewire_engine_master_peak(engine)
-    fun clearMeters() = lib.tonewire_engine_clear_meters(engine)
+    actual fun peak(strip: Int): Float = lib.tonewire_engine_peak(engine, strip)
+    actual val masterPeak: Float get() = lib.tonewire_engine_master_peak(engine)
+    actual fun clearMeters() = lib.tonewire_engine_clear_meters(engine)
 
     /** Two blocks of the size the device is asking for; null until the first block has run. */
-    val latencyMillis: Double? get() = lib.tonewire_engine_latency_ms(engine).takeIf { it > 0.0 }
+    actual val latencyMillis: Double? get() = lib.tonewire_engine_latency_ms(engine).takeIf { it > 0.0 }
 
     /** Blocks the engine could not fill. More than zero means the callback is failing. */
-    val xruns: Int get() = lib.tonewire_engine_xruns(engine)
+    actual val xruns: Int get() = lib.tonewire_engine_xruns(engine)
 
     // ---- events ---------------------------------------------------------------------
 
@@ -114,20 +114,28 @@ class PlaybackEngine private constructor(
      * positions in non-decreasing order. Returns how many were accepted: fewer than
      * [count] means the queue is full and the rest were dropped, so send the remainder later.
      */
-    fun schedule(times: LongArray, messages: IntArray, count: Int = times.size): Int {
+    actual fun schedule(times: LongArray, messages: IntArray, count: Int): Int {
         require(count in 0..minOf(times.size, messages.size)) { "count $count exceeds the arrays" }
         if (count == 0) return 0
         return lib.tonewire_engine_schedule(engine, times, messages, count)
     }
 
     /** Drops every queued event. Notes already sounding keep sounding: send note-offs. */
-    fun clearScheduled() = lib.tonewire_engine_clear_events(engine)
+    actual fun send(messages: IntArray, count: Int): Int {
+        require(count in 0..messages.size) { "count $count exceeds the array" }
+        if (count == 0) return 0
+        return lib.tonewire_engine_send(engine, messages, count)
+    }
+
+    actual fun send(message: Int): Boolean = send(intArrayOf(message), 1) == 1
+
+    actual fun clearScheduled() = lib.tonewire_engine_clear_events(engine)
 
     /** Frames rendered since the engine was made: the clock events are queued against. */
-    val samplePosition: Long get() = lib.tonewire_engine_sample_position(engine)
+    actual val samplePosition: Long get() = lib.tonewire_engine_sample_position(engine)
 
     /** Events applied after their sample because they were queued too late. */
-    val lateEvents: Long get() = lib.tonewire_engine_late_events(engine)
+    actual val lateEvents: Long get() = lib.tonewire_engine_late_events(engine)
 
     // ---- inserts and instruments ----------------------------------------------------
 
@@ -135,7 +143,7 @@ class PlaybackEngine private constructor(
      * Puts a built-in effect in [slot] of [strip] ([MASTER] for the master), or clears the
      * slot with null. The effect starts with its own defaults; set them with [setInsertParam].
      */
-    fun setInsert(strip: Int, slot: Int, effect: BuiltInEffect?): Boolean =
+    actual fun setInsert(strip: Int, slot: Int, effect: BuiltInEffect?): Boolean =
         lib.tonewire_engine_set_insert(engine, strip, slot, effect?.code ?: 0) == 0
 
     /**
@@ -147,7 +155,7 @@ class PlaybackEngine private constructor(
         lib.tonewire_engine_set_insert_plugin(engine, strip, slot, pluginId) == 0
 
     /** A built-in effect's parameter index (see [ReverbParam] etc.) or a plugin's param id. */
-    fun setInsertParam(strip: Int, slot: Int, param: Int, value: Float): Boolean =
+    actual fun setInsertParam(strip: Int, slot: Int, param: Int, value: Float): Boolean =
         lib.tonewire_engine_set_insert_param(engine, strip, slot, param, value) == 0
 
     /**
@@ -162,7 +170,7 @@ class PlaybackEngine private constructor(
      * Releases every note instrument plugins are holding, on [channel] or on all of them
      * (-1). The synth is not told: stop it with an [MidiEvent.allNotesOff] or on the synth.
      */
-    fun allNotesOff(channel: Int = -1) {
+    actual fun allNotesOff(channel: Int) {
         lib.tonewire_engine_all_notes_off(engine, channel)
     }
 
@@ -289,27 +297,27 @@ class PlaybackEngine private constructor(
     }
 
     /** Stops the device and frees the engine and every plugin in it. The synth is the caller's to free, after this. */
-    override fun close() {
+    actual override fun close() {
         val h = handle ?: return
         handle = null
-        isRunning = false
+        running = false
         lib.tonewire_engine_destroy(h)
     }
 
-    companion object {
+    actual companion object {
         /** The master bus, where a strip index is asked for. */
-        const val MASTER = -1
+        actual const val MASTER = -1
 
         /** The most channels an engine can have. */
-        const val MAX_CHANNELS = 32
+        actual const val MAX_CHANNELS = 32
 
         private const val STATE_INITIAL_BYTES = 64 * 1024
 
         /** False where the engine library is not built (anything but macOS today). */
-        val isAvailable: Boolean get() = playbackLib != null
+        actual val isAvailable: Boolean get() = playbackLib != null
 
         /** Insert slots on every strip and on the master. */
-        val insertSlots: Int get() = playbackLib?.tonewire_engine_insert_slots() ?: 0
+        actual val insertSlots: Int get() = playbackLib?.tonewire_engine_insert_slots() ?: 0
 
         /**
          * Makes an engine over [synth], with the device stopped.
@@ -455,6 +463,7 @@ internal interface TonewirePlaybackLib : Library {
     fun tonewire_engine_xruns(engine: Pointer): Int
 
     fun tonewire_engine_schedule(engine: Pointer, times: LongArray, messages: IntArray, count: Int): Int
+    fun tonewire_engine_send(engine: Pointer, messages: IntArray, count: Int): Int
     fun tonewire_engine_clear_events(engine: Pointer)
     fun tonewire_engine_sample_position(engine: Pointer): Long
     fun tonewire_engine_late_events(engine: Pointer): Long

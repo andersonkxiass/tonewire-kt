@@ -11,3 +11,5 @@ native/vendor/nam-deps/
 plugins/build/
 # Objects kept between native builds (native/Makefile).
 native/build/
+# The Android native build (native/CMakeLists.txt), per ABI.
+.cxx/

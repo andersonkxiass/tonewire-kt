@@ -122,6 +122,23 @@ class PlaybackTest {
     }
 
     @Test
+    fun aSentNotePlaysFromTheTopOfTheNextBlockAndIsNotLate() {
+        if (!available()) return
+        val engine = engine()
+        val render = engine.offline()
+        render.render(256)
+
+        assertTrue(engine.send(MidiEvent.noteOn(0, 60, 127)))
+        render.render(256)
+        assertAll(0.5f, render.masterLeft(256), "a note sent now sounds from the first sample")
+
+        assertEquals(1, engine.send(intArrayOf(MidiEvent.noteOff(0, 60), MidiEvent.noteOn(0, 62, 127)), 1))
+        render.render(256)
+        assertAll(0f, render.masterLeft(256), "only the first of the two was sent")
+        assertEquals(0L, engine.lateEvents, "sending is not scheduling: nothing was late")
+    }
+
+    @Test
     fun anEventQueuedTooLateIsPlayedAtOnceAndCounted() {
         if (!available()) return
         val engine = engine()

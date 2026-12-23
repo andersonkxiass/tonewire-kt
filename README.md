@@ -96,10 +96,29 @@ kotlin {
 }
 ```
 
-It is a Kotlin Multiplatform library. Its only target so far is the JVM (macOS, over JNA);
-`commonMain` holds what every target will share - `MidiEvent`, `BuiltInEffect`, the plugin
-slots - and the engine is portable C (see [Portable core](#portable-core)), so Android and
-iOS bindings are what is left to add.
+It is a Kotlin Multiplatform library with two targets:
+
+| Target | Binding | Synth | Output | Extras |
+|---|---|---|---|---|
+| JVM (macOS) | JNA over the prebuilt `libtonewire.dylib` | FluidSynth, the app's own (`FluidSynthRef`) | miniaudio (CoreAudio) | live input, NAM, CLAP/VST3 plugins, offline stems |
+| Android | JNI over `libtonewire.so`, built from `native/CMakeLists.txt` | FluidLite, built in (`FluidLiteSynth`) | Oboe | - |
+
+`PlaybackEngine` is the same class on both (an `expect class` in `commonMain`); only making
+one differs, because the synth does:
+
+```kotlin
+// Android
+val synth = FluidLiteSynth.create(sampleRate = 48_000.0)
+synth.load("/path/bank.sf2")
+val engine = PlaybackEngine.create(synth, sampleRate = 48_000.0).also { it.start() }
+engine.send(MidiEvent.programChange(channel = 0, bank = 0, program = 0))
+engine.send(MidiEvent.noteOn(channel = 0, key = 60, velocity = 100))
+```
+
+FluidLite is not thread-safe, so on Android every message goes through the engine -
+`send` to play now, `schedule` to play at a frame - and the audio thread applies it.
+FluidLite is one stereo source: it plays on strip 0. The Android build needs the NDK
+named in `gradle/libs.versions.toml`; it fetches Oboe and FluidLite at pinned versions.
 
 Your Kotlin version must match this build's (`gradle/libs.versions.toml`): a composite
 build runs one Kotlin Gradle plugin.
@@ -183,6 +202,13 @@ with AVX2 and FMA (about 25% less CPU), so it needs a Haswell or later Intel Mac
 The live-audio tests list the real devices and open a route only when microphone access
 was already granted; they never trigger the system's permission prompt.
 
+On Android, the device tests generate a one-preset sine SoundFont, play it through
+FluidLite and Oboe on a connected phone, and read the engine's meters and clock:
+
+```
+./gradlew connectedDebugAndroidTest
+```
+
 The playback tests render offline against a stand-in synth, and open the output device once
 (playing silence). To also run them against a real FluidSynth and SoundFont:
 
@@ -198,8 +224,8 @@ platforms sits behind three headers, and a build links one implementation of eac
 
 | Seam | Header | Desktop | Elsewhere |
 |---|---|---|---|
-| Sound source | `tonewire_synth.h` | FluidSynth, bound by address (`tonewire_synth_fluidsynth.c`) | any synth that fills the table |
-| Output device | `tonewire_device.h` | miniaudio: CoreAudio, WASAPI, PulseAudio/ALSA (`tonewire_device_miniaudio.c`) | a platform driver (Oboe, iOS output unit) |
+| Sound source | `tonewire_synth.h` | FluidSynth, bound by address (`tonewire_synth_fluidsynth.c`) | FluidLite on Android (`tonewire_synth_fluidlite.c`) |
+| Output device | `tonewire_device.h` | miniaudio: CoreAudio, WASAPI, PulseAudio/ALSA (`tonewire_device_miniaudio.c`) | Oboe on Android (`tonewire_device_oboe.cpp`) |
 | Plugin hosting | `tonewire_plugins.h` | CLAP, VST3, out-of-process bridge (`tonewire_plugins.c`) | none (`tonewire_plugins_none.c`) |
 
 `tonewire_engine_create_with_synth` takes any source; `tonewire_engine_create` is the

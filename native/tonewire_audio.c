@@ -46,6 +46,11 @@
 /* Insert slots per strip, and on the master bus. Four is the usual working number
  * before anyone reaches for a bus. */
 #define TONEWIRE_INSERT_SLOTS 4
+/* Messages sent to play now rather than at a sample: a key pressed, a program chosen.
+ * Power of two, like the event ring. */
+#define TONEWIRE_IMMEDIATE_CAPACITY 1024
+#define TONEWIRE_IMMEDIATE_MASK (TONEWIRE_IMMEDIATE_CAPACITY - 1)
+
 /* Commands and retired effects in flight between the control and audio threads. */
 #define TONEWIRE_COMMAND_CAPACITY 256
 #define TONEWIRE_COMMAND_MASK (TONEWIRE_COMMAND_CAPACITY - 1)
@@ -72,7 +77,9 @@ enum {
     TONEWIRE_NOTE_ON = 1,
     TONEWIRE_CONTROL_CHANGE = 2,
     TONEWIRE_PITCH_BEND = 3,
-    TONEWIRE_ALL_NOTES_OFF = 4
+    TONEWIRE_ALL_NOTES_OFF = 4,
+    /* Bank in data1, program in data2. */
+    TONEWIRE_PROGRAM_CHANGE = 5
 };
 
 typedef struct {
@@ -111,6 +118,15 @@ typedef struct {
     _Atomic uint64_t q_head;
     _Atomic uint64_t q_tail;
     tonewire_lock producer_lock;
+
+    /*
+     * Messages to apply at the top of the next block, whatever its sample: the way a
+     * caller plays a note now on a synth that only the audio thread may touch. Same
+     * single-producer/single-consumer shape as the event ring, under the same lock.
+     */
+    int32_t imm_msg[TONEWIRE_IMMEDIATE_CAPACITY];
+    _Atomic uint64_t imm_head;
+    _Atomic uint64_t imm_tail;
 
     _Atomic int64_t frames_rendered;
     _Atomic int64_t late_events;
@@ -211,6 +227,9 @@ static void apply_message(tonewire_engine *e, int32_t msg) {
             break;
         case TONEWIRE_ALL_NOTES_OFF:
             if (synth->all_notes_off) synth->all_notes_off(synth->context, chan);
+            break;
+        case TONEWIRE_PROGRAM_CHANGE:
+            if (synth->program_change) synth->program_change(synth->context, chan, d1, d2);
             break;
         default:
             break;
@@ -431,10 +450,22 @@ static int render_timeline(tonewire_engine *e, int frames) {
  *
  * Called from the device callback, and from the offline exporter with no device at all.
  */
+/* Apply what was sent to play now. Audio thread, at the top of a block. */
+static void apply_immediate(tonewire_engine *e) {
+    uint64_t tail = atomic_load_explicit(&e->imm_tail, memory_order_relaxed);
+    const uint64_t head = atomic_load_explicit(&e->imm_head, memory_order_acquire);
+    while (tail != head) {
+        apply_message(e, e->imm_msg[tail & TONEWIRE_IMMEDIATE_MASK]);
+        tail++;
+    }
+    atomic_store_explicit(&e->imm_tail, tail, memory_order_release);
+}
+
 static void render_block(tonewire_engine *e, float *out_l, float *out_r, int frames,
                          float *const *stems, float *fx_l, float *fx_r) {
     /* Chain edits land here, between blocks, never inside one. */
     apply_commands(e);
+    apply_immediate(e);
 
     if (frames > e->capacity) {
         /* Should not happen — the device renders in pieces of at most capacity. Stay silent
@@ -656,6 +687,8 @@ void *tonewire_engine_create_with_synth(const tonewire_synth *synth, int strips,
     atomic_store(&e->q_tail, 0);
     atomic_store(&e->frames_rendered, 0);
     atomic_store(&e->late_events, 0);
+    atomic_store(&e->imm_head, 0);
+    atomic_store(&e->imm_tail, 0);
     atomic_store(&e->cmd_head, 0);
     atomic_store(&e->cmd_tail, 0);
     atomic_store(&e->garbage_head, 0);
@@ -690,6 +723,31 @@ int tonewire_engine_schedule(void *handle, const int64_t *times, const int32_t *
     }
     /* Release: publishes the slots written above before the consumer can see them. */
     atomic_store_explicit(&e->q_head, head, memory_order_release);
+    tonewire_lock_release(&e->producer_lock);
+    return accepted;
+}
+
+/*
+ * Play messages now: applied, in order, at the top of the next block. Returns how many
+ * were accepted; fewer than `count` means the ring is full.
+ *
+ * For a synth only the audio thread may touch (FluidLite is not thread-safe), this is how
+ * a key pressed in the UI reaches it. Producer side, under the producer lock.
+ */
+int tonewire_engine_send(void *handle, const int32_t *messages, int count) {
+    tonewire_engine *e = (tonewire_engine *)handle;
+    if (!e || !messages || count <= 0) return 0;
+
+    tonewire_lock_acquire(&e->producer_lock);
+    uint64_t head = atomic_load_explicit(&e->imm_head, memory_order_relaxed);
+    const uint64_t tail = atomic_load_explicit(&e->imm_tail, memory_order_acquire);
+    int accepted = 0;
+    while (accepted < count && head - tail < TONEWIRE_IMMEDIATE_CAPACITY) {
+        e->imm_msg[head & TONEWIRE_IMMEDIATE_MASK] = messages[accepted];
+        head++;
+        accepted++;
+    }
+    atomic_store_explicit(&e->imm_head, head, memory_order_release);
     tonewire_lock_release(&e->producer_lock);
     return accepted;
 }
@@ -1088,6 +1146,11 @@ void tonewire_engine_clear_meters(void *handle) {
 double tonewire_engine_latency_ms(void *handle) {
     tonewire_engine *e = (tonewire_engine *)handle;
     if (!e) return 0.0;
+    /* The platform's own measurement, where it offers one, over the estimate below. */
+    if (e->device) {
+        const double measured = tonewire_device_latency_ms(e->device);
+        if (measured >= 0.0) return measured;
+    }
     const int frames = atomic_load_explicit(&e->last_block_frames, memory_order_relaxed);
     if (frames <= 0 || e->sample_rate <= 0.0) return 0.0;
     return (double)frames * 2.0 * 1000.0 / e->sample_rate;

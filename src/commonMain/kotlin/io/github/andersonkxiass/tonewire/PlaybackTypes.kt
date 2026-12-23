@@ -8,9 +8,9 @@ package io.github.andersonkxiass.tonewire
  */
 
 /**
- * Packs the MIDI messages [PlaybackEngine.schedule] takes: type, channel and two data
- * bytes in one Int, high byte first. The engine carries only these five; everything else
- * a synth understands is set on it directly.
+ * Packs the MIDI messages [PlaybackEngine.schedule] and [PlaybackEngine.send] take: type,
+ * channel and two data bytes in one Int, high byte first. The engine carries only these
+ * six; everything else a synth understands is set on it directly.
  */
 object MidiEvent {
     const val NOTE_OFF = 0
@@ -18,6 +18,8 @@ object MidiEvent {
     const val CONTROL_CHANGE = 2
     const val PITCH_BEND = 3
     const val ALL_NOTES_OFF = 4
+    /** Bank (0..255) in data1, program in data2. Played where the synth takes it (FluidLite); FluidSynth on the desktop is set directly. */
+    const val PROGRAM_CHANGE = 5
 
     fun noteOn(channel: Int, key: Int, velocity: Int): Int = pack(NOTE_ON, channel, key, velocity)
     fun noteOff(channel: Int, key: Int): Int = pack(NOTE_OFF, channel, key, 0)
@@ -30,6 +32,9 @@ object MidiEvent {
     }
 
     fun allNotesOff(channel: Int): Int = pack(ALL_NOTES_OFF, channel, 0, 0)
+
+    /** [bank] 0..255, so the GM drum bank 128 fits. */
+    fun programChange(channel: Int, bank: Int, program: Int): Int = pack(PROGRAM_CHANGE, channel, bank, program)
 
     fun typeOf(message: Int): Int = (message ushr 24) and 0xFF
     fun channelOf(message: Int): Int = (message ushr 16) and 0xFF

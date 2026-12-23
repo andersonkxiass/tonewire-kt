@@ -102,6 +102,12 @@ void tonewire_device_stop(tonewire_device *d) {
     if (d) ma_device_stop(&d->device);
 }
 
+/* miniaudio has no measured figure to offer; the engine's estimate stands. */
+double tonewire_device_latency_ms(tonewire_device *d) {
+    (void)d;
+    return -1.0;
+}
+
 void tonewire_device_close(tonewire_device *d) {
     if (!d) return;
     if (ma_device_get_state(&d->device) != ma_device_state_uninitialized) {

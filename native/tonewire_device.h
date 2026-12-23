@@ -27,6 +27,9 @@ int tonewire_device_start(tonewire_device *device);
 /* Returns with the render thread no longer inside `render`. */
 void tonewire_device_stop(tonewire_device *device);
 void tonewire_device_close(tonewire_device *device);
+/* What the platform says the output latency is, in milliseconds, or a negative number
+ * when it will not say; the engine then estimates from the block size. */
+double tonewire_device_latency_ms(tonewire_device *device);
 
 #ifdef __cplusplus
 }

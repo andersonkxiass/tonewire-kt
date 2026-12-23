@@ -3,9 +3,16 @@
 # use the same Kotlin version.
 kotlin = "2.4.10"
 jna = "5.18.1"
+# The Android Gradle plugin, the NDK and the SDK levels match the apps that include this
+# build (Tabbla, Notation): an included build is configured alongside them.
+agp = "9.1.1"
+ndk = "27.0.12077973"
+android-compileSdk = "37"
+android-minSdk = "24"
 
 [libraries]
 jna = { group = "net.java.dev.jna", name = "jna", version.ref = "jna" }
 
 [plugins]
+android-library = { id = "com.android.library", version.ref = "agp" }
 kotlin-multiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }
