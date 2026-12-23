@@ -2,7 +2,7 @@
 
 A real-time audio engine for JVM apps on macOS: live instrument input with Neural Amp
 Modeler amps, SoundFont playback through a mixer, and CLAP/VST3 plugins run out of
-process. The audio runs in C on CoreAudio's thread; Kotlin only drives it.
+process. The audio runs in C on the device's own thread; Kotlin only drives it.
 
 Why native: a JVM thread cannot meet a millisecond audio deadline (GC safepoints and
 deoptimisation pause it). So every render callback is C, and the JVM touches only the
@@ -29,8 +29,9 @@ control path - open, set a gain, read a meter - through JNA.
 - Restores any device sample rate it changed, on close.
 
 **Playback** (`tonewire_engine.h`, Kotlin `PlaybackEngine`)
-- A CoreAudio output, a sample-accurate event queue into a SoundFont synth, strips with
-  gain, pan, mute, solo, inserts and meters; offline stem rendering.
+- An output device (miniaudio), a sample-accurate event queue into a SoundFont synth,
+  strips with gain, pan, mute, solo, inserts and meters; offline stem rendering.
+- The engine itself is portable C; see [Portable core](#portable-core).
 - Built-in insert effects (reverb, echo) and CLAP and VST3 plugins, hosted in a child
   process (`tonewire-plugin-host`) so a crashing plugin mutes its channel instead of
   taking the app down.
@@ -176,6 +177,28 @@ The playback tests render offline against a stand-in synth, and open the output 
 ```
 ./gradlew test -Dtonewire.test.fluidsynth=/path/libfluidsynth.dylib \
                -Dtonewire.test.soundfont=/path/bank.sf2
+```
+
+## Portable core
+
+The playback engine (`tonewire_audio.c`) depends on no platform. What differs between
+platforms sits behind three headers, and a build links one implementation of each:
+
+| Seam | Header | Desktop | Elsewhere |
+|---|---|---|---|
+| Sound source | `tonewire_synth.h` | FluidSynth, bound by address (`tonewire_synth_fluidsynth.c`) | any synth that fills the table |
+| Output device | `tonewire_device.h` | miniaudio: CoreAudio, WASAPI, PulseAudio/ALSA (`tonewire_device_miniaudio.c`) | a platform driver (Oboe, iOS output unit) |
+| Plugin hosting | `tonewire_plugins.h` | CLAP, VST3, out-of-process bridge (`tonewire_plugins.c`) | none (`tonewire_plugins_none.c`) |
+
+`tonewire_engine_create_with_synth` takes any source; `tonewire_engine_create` is the
+FluidSynth shortcut the Kotlin binding uses. Live input (`tonewire_live.c`) is still
+CoreAudio-only.
+
+To check that the core stays portable, build it with gcc on Linux and run its smoke test
+there (needs Docker):
+
+```
+native/check-portable-linux.sh
 ```
 
 ## License

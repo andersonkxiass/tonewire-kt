@@ -32,7 +32,11 @@ LINK_FLAGS := -dynamiclib -arch $(ARCH) $(MIN_MACOS) -install_name @loader_path/
 	-framework Cocoa -framework AVFoundation -framework AudioToolbox -framework AudioUnit \
 	-framework CoreAudio -framework CoreFoundation
 
-C_SOURCES := tonewire_audio.c tonewire_effects.c tonewire_clap.c tonewire_bridge.c tonewire_live.c tonewire_limiter.c
+# The engine is portable (tonewire_audio.c and what it pulls through its three seams); the
+# rest is the desktop's: miniaudio for output, CLAP/VST3 hosting, and live input.
+C_SOURCES := tonewire_audio.c tonewire_effects.c tonewire_limiter.c tonewire_synth_fluidsynth.c \
+	tonewire_device_miniaudio.c tonewire_plugins.c \
+	tonewire_clap.c tonewire_bridge.c tonewire_live.c
 OBJC_SOURCES := tonewire_platform_window.m tonewire_live_permission.m
 # The VST3 host is C++ and brings a little of the SDK's own code with it.
 VST3_SOURCES := tonewire_vst3.cpp tonewire_vst3_iids.cpp \

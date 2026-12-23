@@ -6,6 +6,7 @@ for example in its About box or a licenses file.
 
 | Component | License | How it is used | Where |
 |---|---|---|---|
+| [miniaudio](https://github.com/mackron/miniaudio) 0.11.26 | public domain or MIT-0 (no notice required) | compiled in; the playback output device | `native/vendor/miniaudio/` |
 | [CLAP](https://github.com/free-audio/clap) | MIT, © 2021 Alexandre Bique | headers, to host CLAP plugins | `native/vendor/clap/`, `native/vendor/CLAP-LICENSE` |
 | [VST 3 SDK](https://github.com/steinbergmedia/vst3sdk) (pluginterfaces) | MIT, © 2025 Steinberg Media Technologies GmbH | headers and four `pluginterfaces/base` sources, to host VST3 plugins | `native/vendor/vst3/`, `native/vendor/VST3-LICENSE` |
 | [NeuralAmpModelerCore](https://github.com/sdatkinson/NeuralAmpModelerCore) | MIT, © 2023 Steven Atkinson | compiled in; runs `.nam` amp captures | fetched by `native/fetch-nam-sources.sh` |

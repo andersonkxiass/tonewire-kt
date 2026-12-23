@@ -17,6 +17,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Strict C11 has no M_PI (it is POSIX), and the engine builds as strict C11 everywhere. */
+#define TONEWIRE_PI 3.14159265358979323846
+
 static float clampf(float v, float lo, float hi) {
     return v < lo ? lo : (v > hi ? hi : v);
 }
@@ -402,7 +405,7 @@ typedef struct {
 
 /* RBJ cookbook lowpass. */
 static biquad biquad_lowpass(double cutoff, double sample_rate, double q) {
-    const double w0 = 2.0 * M_PI * cutoff / sample_rate;
+    const double w0 = 2.0 * TONEWIRE_PI * cutoff / sample_rate;
     const double cw = cos(w0);
     const double alpha = sin(w0) / (2.0 * q);
     const double a0 = 1.0 + alpha;
@@ -493,7 +496,7 @@ static void drive_set_param(void *state, int index, float value) {
         case TONEWIRE_DRIVE_TONE: {
             /* A log sweep, 700 Hz to 12 kHz: equal knob travel, equal change heard. */
             const double cutoff = 700.0 * pow(12000.0 / 700.0, v);
-            d->tone_coef = (float)(1.0 - exp(-2.0 * M_PI * cutoff / d->sample_rate));
+            d->tone_coef = (float)(1.0 - exp(-2.0 * TONEWIRE_PI * cutoff / d->sample_rate));
             break;
         }
         case TONEWIRE_DRIVE_LEVEL:
@@ -522,7 +525,7 @@ static drive_state *drive_create(double sample_rate) {
     const double os_rate = sample_rate * DRIVE_OVERSAMPLE;
     d->aa[0] = biquad_lowpass(0.45 * sample_rate, os_rate, 0.5411961);
     d->aa[1] = biquad_lowpass(0.45 * sample_rate, os_rate, 1.3065630);
-    d->tight_coef = (float)(1.0 / (1.0 + 2.0 * M_PI * DRIVE_TIGHT_HZ / sample_rate));
+    d->tight_coef = (float)(1.0 / (1.0 + 2.0 * TONEWIRE_PI * DRIVE_TIGHT_HZ / sample_rate));
     d->smooth = time_coef(10.0, sample_rate);
     drive_set_param(d, TONEWIRE_DRIVE_GAIN, 0.5f);
     drive_set_param(d, TONEWIRE_DRIVE_TONE, 0.5f);

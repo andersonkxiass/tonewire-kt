@@ -77,8 +77,8 @@ data class PluginHealth(val alive: Boolean, val lateBlocks: Long, val pid: Int)
 class PlaybackException(message: String) : Exception(message)
 
 /**
- * Score playback: a CoreAudio output pulling the caller's FluidSynth through a mixer. The
- * Kotlin face of `native/tonewire_audio.c`.
+ * Score playback: an output device (miniaudio, which is CoreAudio on macOS) pulling the
+ * caller's FluidSynth through a mixer. The Kotlin face of `native/tonewire_audio.c`.
  *
  * **Strips.** One per MIDI channel ([channels] of them), plus a pool that the extra output
  * buses of a multi-output instrument plugin are drawn from: [strips] counts both. Each
@@ -90,7 +90,7 @@ class PlaybackException(message: String) : Exception(message)
  * reads, and applied on exactly that sample. Queue ahead of the clock: an event whose
  * moment has passed is played at once and counted in [lateEvents].
  *
- * **Threads.** The audio is rendered in C on CoreAudio's thread and never enters the JVM.
+ * **Threads.** The audio is rendered in C on the device's thread and never enters the JVM.
  * [schedule] and [clearScheduled] may be called from any thread. Chain changes (inserts,
  * instruments, parameters) should come from one control thread, and editors open on the
  * main thread. Chain changes reach the audio thread at the start of the next block, so a

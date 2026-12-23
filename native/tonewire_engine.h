@@ -3,14 +3,17 @@
 #define TONEWIRE_ENGINE_H
 
 /*
- * The playback engine: a CoreAudio output, a SoundFont synth driven from a sample-accurate
- * event queue, a mixer of strips with inserts (built-in effects, CLAP and VST3 plugins,
- * those run out of process), meters, and offline stem rendering.
+ * The playback engine: an output device, a synth driven from a sample-accurate event
+ * queue, a mixer of strips with inserts (built-in effects, and on the desktop CLAP and
+ * VST3 plugins, those run out of process), meters, and offline stem rendering.
  *
- * The synth is the caller's: tonewire_engine_create takes a FluidSynth handle and the
+ * The synth is the caller's. tonewire_engine_create takes a FluidSynth handle and the
  * addresses of the FluidSynth functions it calls, so the engine neither links nor ships
- * FluidSynth. See tonewire_audio.c for the behaviour of each call.
+ * FluidSynth; tonewire_engine_create_with_synth takes any source (tonewire_synth.h).
+ * See tonewire_audio.c for the behaviour of each call.
  */
+
+#include "tonewire_synth.h"
 
 #include <stdint.h>
 
@@ -19,6 +22,7 @@ extern "C" {
 #endif
 
 void *tonewire_engine_create(void *synth, void *process_fn, void *noteon_fn, void *noteoff_fn, void *cc_fn, void *bend_fn, void *all_notes_off_fn, int strips, int fx_pairs, int capacity, double sample_rate);
+void *tonewire_engine_create_with_synth(const tonewire_synth *synth, int strips, int fx_pairs, int capacity, double sample_rate);
 int tonewire_engine_schedule(void *handle, const int64_t *times, const int32_t *messages, int count);
 void tonewire_engine_clear_events(void *handle);
 int tonewire_engine_insert_slots(void);

@@ -1,33 +1,34 @@
 // SPDX-License-Identifier: MIT
 /*
- * tonewire_audio — the desktop audio engine.
+ * tonewire_audio — the playback engine.
  *
  * Why this exists: rendering used to run on a JVM thread pulling FluidSynth and writing
  * to a SourceDataLine. That works, but a JVM thread can never be real-time — it stops at
  * GC safepoints, at biased-lock revocation, at deoptimisation — and a stop-the-world
  * pause against a millisecond-scale audio budget is an audible dropout. So the render
- * callback lives here, in C, on the thread CoreAudio gives us, and the JVM only ever
+ * callback lives here, in C, on the device's own thread, and the caller only ever
  * touches the control path (open, set a fader, read a meter).
  *
- * The engine owns: the output device, the call into FluidSynth, and the mix bus. A JVM
- * app can keep a portable mixer of its own as the fallback where no native build exists.
+ * The engine owns the event queue, the mix bus and its inserts, and is portable C: the
+ * three things that differ between platforms sit behind headers of their own.
  *
- * It deliberately does *not* link FluidSynth. The caller passes the synth handle and the
- * address of fluid_synth_process, so this file has no dependency beyond the macOS
- * frameworks and cannot break when the bundled FluidSynth is rebuilt.
+ *   tonewire_synth.h    the sound source, filled in by the caller (FluidSynth, bound by
+ *                       address so nothing here links it)
+ *   tonewire_device.h   the output device (miniaudio on the desktop)
+ *   tonewire_plugins.h  CLAP/VST3 hosting, or none where a platform has no plugins
  *
  * Build: native/build-tonewire-macos.sh
  */
 
 #include "tonewire_engine.h"
-#include "tonewire_bridge.h"
-#include "tonewire_clap.h"
-#include "tonewire_vst3.h"
+#include "tonewire_device.h"
 #include "tonewire_effects.h"
+#include "tonewire_lock.h"
+#include "tonewire_plugins.h"
+#include "tonewire_synth.h"
 
-#include <AudioToolbox/AudioToolbox.h>
-#include <pthread.h>
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -65,15 +66,6 @@ typedef struct {
     tonewire_effect *effect;
 } tonewire_command;
 
-/* All passed in rather than linked — see file header. */
-typedef int (*fluid_process_fn)(void *synth, int len, int nfx, float *fx[],
-                                int nout, float *out[]);
-typedef int (*fluid_noteon_fn)(void *synth, int chan, int key, int vel);
-typedef int (*fluid_noteoff_fn)(void *synth, int chan, int key);
-typedef int (*fluid_cc_fn)(void *synth, int chan, int ctrl, int val);
-typedef int (*fluid_bend_fn)(void *synth, int chan, int val);
-typedef int (*fluid_allnotesoff_fn)(void *synth, int chan);
-
 /* Packed MIDI, mirroring ScheduledMidi: type(8) | channel(8) | data1(8) | data2(8). */
 enum {
     TONEWIRE_NOTE_OFF = 0,
@@ -84,13 +76,8 @@ enum {
 };
 
 typedef struct {
-    void *synth;
-    fluid_process_fn process;
-    fluid_noteon_fn noteon;
-    fluid_noteoff_fn noteoff;
-    fluid_cc_fn cc;
-    fluid_bend_fn pitch_bend;
-    fluid_allnotesoff_fn all_notes_off;
+    /* The caller's sound source; see tonewire_synth.h. */
+    tonewire_synth synth;
 
     /*
      * Two counts, deliberately separate.
@@ -123,7 +110,7 @@ typedef struct {
     int32_t q_msg[TONEWIRE_QUEUE_CAPACITY];
     _Atomic uint64_t q_head;
     _Atomic uint64_t q_tail;
-    pthread_mutex_t producer_lock;
+    tonewire_lock producer_lock;
 
     _Atomic int64_t frames_rendered;
     _Atomic int64_t late_events;
@@ -166,7 +153,7 @@ typedef struct {
     _Atomic int last_block_frames;
     _Atomic int xruns;
 
-    AudioUnit unit;
+    tonewire_device *device;
     double sample_rate;
     int running;
 } tonewire_engine;
@@ -204,63 +191,26 @@ static void apply_message(tonewire_engine *e, int32_t msg) {
      * on top of one. The synth has nothing audible left for the channel, so there is
      * nothing to keep in sync. */
     if (chan >= 0 && chan < e->channels && e->instruments[chan]) {
-        tonewire_effect *instrument = e->instruments[chan];
-
-        /* A plugin in another process takes the message as it is packed and unpacks it
-         * over there; one hosted here is called directly. Everything else about them is
-         * identical, which is what the shared vtable is for. */
-        if (instrument->type == TONEWIRE_EFFECT_BRIDGE) {
-            tonewire_bridge_queue_midi(instrument, msg);
-            return;
-        }
-
-        if (instrument->type == TONEWIRE_EFFECT_VST3) {
-            switch (type) {
-                case TONEWIRE_NOTE_ON: tonewire_vst3_note_on(instrument, chan, d1, d2); return;
-                case TONEWIRE_NOTE_OFF: tonewire_vst3_note_off(instrument, chan, d1); return;
-                case TONEWIRE_PITCH_BEND: tonewire_vst3_pitch_bend(instrument, d1 | (d2 << 7)); return;
-                default: return;
-            }
-        }
-
-        switch (type) {
-            case TONEWIRE_NOTE_ON:
-                tonewire_clap_note_on(instrument, chan, d1, d2);
-                return;
-            case TONEWIRE_NOTE_OFF:
-                tonewire_clap_note_off(instrument, chan, d1);
-                return;
-            case TONEWIRE_ALL_NOTES_OFF:
-                tonewire_clap_all_notes_off(instrument, chan);
-                return;
-            case TONEWIRE_PITCH_BEND:
-                tonewire_clap_pitch_bend(instrument, chan, d1 | (d2 << 7));
-                return;
-            case TONEWIRE_CONTROL_CHANGE:
-                /* Includes the RPN that sets the bend range, so this is not optional if
-                 * the written bends are to arrive at the right depth. */
-                tonewire_clap_control_change(instrument, chan, d1, d2);
-                return;
-            default:
-                break;
-        }
+        tonewire_plugins_send_midi(e->instruments[chan], msg);
+        return;
     }
 
+    const tonewire_synth *synth = &e->synth;
     switch (type) {
         case TONEWIRE_NOTE_ON:
-            if (e->noteon) e->noteon(e->synth, chan, d1, d2);
+            if (synth->note_on) synth->note_on(synth->context, chan, d1, d2);
             break;
         case TONEWIRE_NOTE_OFF:
-            if (e->noteoff) e->noteoff(e->synth, chan, d1);
+            if (synth->note_off) synth->note_off(synth->context, chan, d1);
             break;
         case TONEWIRE_CONTROL_CHANGE:
-            if (e->cc) e->cc(e->synth, chan, d1, d2);
+            if (synth->control_change) synth->control_change(synth->context, chan, d1, d2);
             break;
         case TONEWIRE_PITCH_BEND:
-            if (e->pitch_bend) e->pitch_bend(e->synth, chan, d1 | (d2 << 7));
+            if (synth->pitch_bend) synth->pitch_bend(synth->context, chan, d1 | (d2 << 7));
             break;
         case TONEWIRE_ALL_NOTES_OFF:
-            if (e->all_notes_off) e->all_notes_off(e->synth, chan);
+            if (synth->all_notes_off) synth->all_notes_off(synth->context, chan);
             break;
         default:
             break;
@@ -339,7 +289,7 @@ static void apply_commands(tonewire_engine *e) {
              * audio thread's, and the control thread must not write into it. */
             for (int s = 0; s < e->channels; s++) {
                 if ((cmd->chain < 0 || cmd->chain == s) && e->instruments[s]) {
-                    tonewire_clap_all_notes_off(e->instruments[s], s);
+                    tonewire_plugins_all_notes_off(e->instruments[s], s);
                 }
             }
         } else if (cmd->type == TONEWIRE_CMD_SET_INSTRUMENT) {
@@ -390,8 +340,8 @@ static int render_chunk(tonewire_engine *e, int offset, int frames) {
 
     /* Only the channel strips are the synth's; the pool above them belongs to plugin
      * buses, and the synth knows nothing about it. */
-    const int status = e->process(e->synth, frames, e->fx_pairs * 2,
-                                  e->fx_pairs > 0 ? fx_sub : NULL, e->channels * 2, out_sub);
+    const int status = e->synth.process(e->synth.context, frames, e->fx_pairs * 2,
+                                        e->fx_pairs > 0 ? fx_sub : NULL, e->channels * 2, out_sub);
     if (status != 0) return status;
 
     /* Strips in the pool are only ever written by an instrument that claimed them. One
@@ -487,7 +437,7 @@ static void render_block(tonewire_engine *e, float *out_l, float *out_r, int fra
     apply_commands(e);
 
     if (frames > e->capacity) {
-        /* Should not happen — MaximumFramesPerSlice is pinned to capacity. Stay silent
+        /* Should not happen — the device renders in pieces of at most capacity. Stay silent
          * rather than write past the scratch buffers. */
         atomic_fetch_add_explicit(&e->xruns, 1, memory_order_relaxed);
         memset(out_l, 0, (size_t)frames * sizeof(float));
@@ -601,34 +551,42 @@ static void render_block(tonewire_engine *e, float *out_l, float *out_r, int fra
     atomic_store_explicit(&e->master_peak, master_peak, memory_order_relaxed);
 }
 
-static OSStatus tonewire_render(void *inRefCon,
-                              AudioUnitRenderActionFlags *ioActionFlags,
-                              const AudioTimeStamp *inTimeStamp,
-                              UInt32 inBusNumber,
-                              UInt32 inNumberFrames,
-                              AudioBufferList *ioData) {
-    (void)ioActionFlags;
-    (void)inTimeStamp;
-    (void)inBusNumber;
-
-    tonewire_engine *e = (tonewire_engine *)inRefCon;
-    float *out_l = (float *)ioData->mBuffers[0].mData;
-    float *out_r = ioData->mNumberBuffers > 1 ? (float *)ioData->mBuffers[1].mData : out_l;
-    const int frames = (int)inNumberFrames;
-
+/* The device's render thread lands here, for planar blocks of at most `capacity`. */
+static void tonewire_render(void *user, float *out_l, float *out_r, int frames) {
+    tonewire_engine *e = (tonewire_engine *)user;
     atomic_store_explicit(&e->last_block_frames, frames, memory_order_relaxed);
     render_block(e, out_l, out_r, frames, NULL, NULL, NULL);
-    return noErr;
 }
 
 /* ------------------------------------------------------------------ */
-/* Control API — called from the JVM, never from the render thread.    */
+/* Control API — called from the caller's threads, never from render. */
 /* ------------------------------------------------------------------ */
 
+/*
+ * An engine over a FluidSynth, given by the addresses of its functions. The original entry
+ * point, kept for the JVM binding; tonewire_engine_create_with_synth takes any source.
+ */
 void *tonewire_engine_create(void *synth, void *process_fn, void *noteon_fn, void *noteoff_fn,
                            void *cc_fn, void *bend_fn, void *all_notes_off_fn,
                            int strips, int fx_pairs, int capacity, double sample_rate) {
-    if (!synth || !process_fn || strips <= 0 || strips > TONEWIRE_MAX_STRIPS || capacity <= 0) {
+    tonewire_synth source;
+    if (tonewire_synth_fluidsynth(&source, synth, process_fn, noteon_fn, noteoff_fn,
+                                  cc_fn, bend_fn, all_notes_off_fn) != 0) {
+        return NULL;
+    }
+    void *engine = tonewire_engine_create_with_synth(&source, strips, fx_pairs, capacity, sample_rate);
+    if (!engine && source.release) source.release(source.context);
+    return engine;
+}
+
+/*
+ * An engine over any sound source. `strips` is the MIDI channel count, one stereo output
+ * of the synth each. The engine takes `synth` over, releasing it when destroyed - but not
+ * when this returns NULL, which leaves it the caller's.
+ */
+void *tonewire_engine_create_with_synth(const tonewire_synth *synth, int strips, int fx_pairs,
+                                        int capacity, double sample_rate) {
+    if (!synth || !synth->process || strips <= 0 || strips > TONEWIRE_MAX_STRIPS || capacity <= 0) {
         return NULL;
     }
     if (fx_pairs > TONEWIRE_MAX_FX_PAIRS) fx_pairs = TONEWIRE_MAX_FX_PAIRS;
@@ -636,13 +594,7 @@ void *tonewire_engine_create(void *synth, void *process_fn, void *noteon_fn, voi
     tonewire_engine *e = (tonewire_engine *)calloc(1, sizeof(tonewire_engine));
     if (!e) return NULL;
 
-    e->synth = synth;
-    e->process = (fluid_process_fn)process_fn;
-    e->noteon = (fluid_noteon_fn)noteon_fn;
-    e->noteoff = (fluid_noteoff_fn)noteoff_fn;
-    e->cc = (fluid_cc_fn)cc_fn;
-    e->pitch_bend = (fluid_bend_fn)bend_fn;
-    e->all_notes_off = (fluid_allnotesoff_fn)all_notes_off_fn;
+    e->synth = *synth;
     e->channels = strips;
     /* Everything above the channels is the pool an instrument's extra output buses are
      * drawn from. Sized once, here, because the master insert chain lives at [strips] and
@@ -651,7 +603,7 @@ void *tonewire_engine_create(void *synth, void *process_fn, void *noteon_fn, voi
     e->fx_pairs = fx_pairs < 0 ? 0 : fx_pairs;
     e->capacity = capacity;
     e->sample_rate = sample_rate;
-    pthread_mutex_init(&e->producer_lock, NULL);
+    tonewire_lock_init(&e->producer_lock);
 
     e->dry_storage = (float *)calloc((size_t)capacity * e->strips * 2, sizeof(float));
     e->dry = (float **)calloc((size_t)e->strips * 2, sizeof(float *));
@@ -724,7 +676,7 @@ int tonewire_engine_schedule(void *handle, const int64_t *times, const int32_t *
     tonewire_engine *e = (tonewire_engine *)handle;
     if (!e || !times || !messages || count <= 0) return 0;
 
-    pthread_mutex_lock(&e->producer_lock);
+    tonewire_lock_acquire(&e->producer_lock);
     uint64_t head = atomic_load_explicit(&e->q_head, memory_order_relaxed);
     const uint64_t tail = atomic_load_explicit(&e->q_tail, memory_order_acquire);
 
@@ -738,7 +690,7 @@ int tonewire_engine_schedule(void *handle, const int64_t *times, const int32_t *
     }
     /* Release: publishes the slots written above before the consumer can see them. */
     atomic_store_explicit(&e->q_head, head, memory_order_release);
-    pthread_mutex_unlock(&e->producer_lock);
+    tonewire_lock_release(&e->producer_lock);
     return accepted;
 }
 
@@ -747,10 +699,10 @@ int tonewire_engine_schedule(void *handle, const int64_t *times, const int32_t *
 void tonewire_engine_clear_events(void *handle) {
     tonewire_engine *e = (tonewire_engine *)handle;
     if (!e) return;
-    pthread_mutex_lock(&e->producer_lock);
+    tonewire_lock_acquire(&e->producer_lock);
     atomic_store_explicit(&e->q_head, atomic_load_explicit(&e->q_tail, memory_order_acquire),
                           memory_order_release);
-    pthread_mutex_unlock(&e->producer_lock);
+    tonewire_lock_release(&e->producer_lock);
 }
 
 /* Destroy everything the audio thread has handed back. Control thread. */
@@ -766,16 +718,16 @@ static void drain_garbage(tonewire_engine *e) {
 
 /* Queue one command for the audio thread. Returns 0 on success. Control thread. */
 static int push_command(tonewire_engine *e, tonewire_command cmd) {
-    pthread_mutex_lock(&e->producer_lock);
+    tonewire_lock_acquire(&e->producer_lock);
     const uint64_t head = atomic_load_explicit(&e->cmd_head, memory_order_relaxed);
     const uint64_t tail = atomic_load_explicit(&e->cmd_tail, memory_order_acquire);
     if (head - tail >= TONEWIRE_COMMAND_CAPACITY) {
-        pthread_mutex_unlock(&e->producer_lock);
+        tonewire_lock_release(&e->producer_lock);
         return -1;
     }
     e->commands[head & TONEWIRE_COMMAND_MASK] = cmd;
     atomic_store_explicit(&e->cmd_head, head + 1, memory_order_release);
-    pthread_mutex_unlock(&e->producer_lock);
+    tonewire_lock_release(&e->producer_lock);
     return 0;
 }
 
@@ -844,63 +796,11 @@ int tonewire_engine_bus_count(void *handle, int channel) {
 }
 
 /*
- * Put an effect of `type` in `slot` of `chain`, or clear the slot when type <= 0.
- * `chain` is a strip index, or -1 for the master bus.
- *
- * The effect is built here, on the control thread, where allocating is allowed; the
- * audio thread only swaps a pointer. Whatever was in the slot comes back through the
- * garbage ring and is destroyed on the next call.
- */
-/*
  * Where to find the child that hosts plugins out of process, or "" to host them here.
- *
- * Isolation is opt-in rather than the default because it costs a plugin its editor: the
- * window would belong to a process with no user interface. That is a real trade, so it is
- * the user's to make.
+ * See tonewire_plugins.c.
  */
-static char g_plugin_host[1024];
-
 void tonewire_engine_set_plugin_host(const char *path) {
-    if (!path) {
-        g_plugin_host[0] = '\0';
-        return;
-    }
-    strncpy(g_plugin_host, path, sizeof(g_plugin_host) - 1);
-    g_plugin_host[sizeof(g_plugin_host) - 1] = '\0';
-}
-
-/*
- * Plugin ids carry their format.
- *
- * CLAP ids are reverse-DNS strings the plugin chose; VST3 ids are a class UID in hex,
- * which says nothing about itself. Prefixing only the VST3 ones keeps every document
- * saved before VST3 existed readable, and makes the format obvious wherever an id turns
- * up — in a save file, in a log, in a menu.
- */
-#define TONEWIRE_VST3_PREFIX "vst3:"
-
-static const char *vst3_id_of(const char *plugin_id) {
-    const size_t len = strlen(TONEWIRE_VST3_PREFIX);
-    if (strncmp(plugin_id, TONEWIRE_VST3_PREFIX, len) == 0) return plugin_id + len;
-    return NULL;
-}
-
-/* Build a plugin the way the user asked for it: in its own process, or in this one. */
-static tonewire_effect *create_plugin(const char *plugin_id, int as_instrument,
-                                    double sample_rate, uint32_t max_frames) {
-    if (g_plugin_host[0]) {
-        tonewire_effect *bridged = tonewire_bridge_create(g_plugin_host,
-                                                      tonewire_clap_get_search_path(),
-                                                      plugin_id, as_instrument,
-                                                      sample_rate, max_frames);
-        if (bridged) return bridged;
-        fprintf(stderr, "[bridge] falling back to in-process hosting for %s\n", plugin_id);
-    }
-    const char *vst3 = vst3_id_of(plugin_id);
-    if (vst3) return tonewire_vst3_create(vst3, as_instrument, sample_rate, max_frames);
-
-    return as_instrument ? tonewire_clap_create_instrument(plugin_id, sample_rate, max_frames)
-                         : tonewire_clap_create(plugin_id, sample_rate, max_frames);
+    tonewire_plugins_set_host(path);
 }
 
 /* Hand a prepared effect (or NULL to clear) to the audio thread. Takes ownership. */
@@ -919,6 +819,14 @@ static int place_insert(tonewire_engine *e, int chain, int slot, tonewire_effect
     return 0;
 }
 
+/*
+ * Put an effect of `type` in `slot` of `chain`, or clear the slot when type <= 0.
+ * `chain` is a strip index, or -1 for the master bus.
+ *
+ * The effect is built here, on the control thread, where allocating is allowed; the
+ * audio thread only swaps a pointer. Whatever was in the slot comes back through the
+ * garbage ring and is destroyed on the next call.
+ */
 int tonewire_engine_set_insert(void *handle, int chain, int slot, int type) {
     tonewire_engine *e = (tonewire_engine *)handle;
     if (!e) return -1;
@@ -946,7 +854,7 @@ int tonewire_engine_set_insert_plugin(void *handle, int chain, int slot, const c
 
     drain_garbage(e);
 
-    tonewire_effect *effect = create_plugin(plugin_id, 0, e->sample_rate, (uint32_t)e->capacity);
+    tonewire_effect *effect = tonewire_plugins_create(plugin_id, 0, e->sample_rate, (uint32_t)e->capacity);
     if (!effect) return -1;
     return place_insert(e, chain, slot, effect);
 }
@@ -975,15 +883,9 @@ int tonewire_engine_set_instrument(void *handle, int chain, const char *plugin_i
 
     tonewire_effect *effect = NULL;
     if (plugin_id && plugin_id[0]) {
-        effect = create_plugin(plugin_id, 1, e->sample_rate, (uint32_t)e->capacity);
+        effect = tonewire_plugins_create(plugin_id, 1, e->sample_rate, (uint32_t)e->capacity);
         if (!effect) return -1;
-        /* A bridged plugin was already checked when it was chosen from the menu; asking
-         * again would mean a round trip for a question the descriptor answered. */
-        const int takes_notes = effect->type == TONEWIRE_EFFECT_VST3
-                                    ? tonewire_vst3_accepts_notes(effect)
-                                    : (effect->type != TONEWIRE_EFFECT_CLAP ||
-                                       tonewire_clap_accepts_notes(effect));
-        if (!takes_notes) {
+        if (!tonewire_plugins_accepts_notes(effect)) {
             /* An effect plugin in an instrument slot would sit there silently forever. */
             tonewire_effect_destroy(effect);
             return -1;
@@ -1020,37 +922,17 @@ void *tonewire_engine_instrument(void *handle, int chain) {
     return e->instruments[chain];
 }
 
-/*
- * Editors, for whichever kind of plugin is in hand.
- *
- * The dispatch lives here rather than in Kotlin because this is where the effect types
- * are known. Everything above sees one question — does this thing have an editor, and
- * please open it — which is all it should have to know.
- */
+/* Editors, for whichever kind of plugin is in hand; see tonewire_plugins.c. */
 int tonewire_engine_editor_available(void *effect) {
-    tonewire_effect *fx = (tonewire_effect *)effect;
-    if (!fx) return 0;
-    if (fx->type == TONEWIRE_EFFECT_VST3) return tonewire_vst3_gui_available(fx);
-    if (fx->type == TONEWIRE_EFFECT_CLAP) return tonewire_clap_gui_available(fx);
-    if (fx->type == TONEWIRE_EFFECT_BRIDGE) return tonewire_bridge_editor_available(fx);
-    return 0;
+    return tonewire_plugins_editor_available((tonewire_effect *)effect);
 }
 
 int tonewire_engine_editor_open(void *effect, const char *title) {
-    tonewire_effect *fx = (tonewire_effect *)effect;
-    if (!fx) return -1;
-    if (fx->type == TONEWIRE_EFFECT_VST3) return tonewire_vst3_gui_open(fx, title);
-    if (fx->type == TONEWIRE_EFFECT_CLAP) return tonewire_clap_gui_open(fx, title);
-    if (fx->type == TONEWIRE_EFFECT_BRIDGE) return tonewire_bridge_editor_open(fx, title);
-    return -1;
+    return tonewire_plugins_editor_open((tonewire_effect *)effect, title);
 }
 
 void tonewire_engine_editor_close(void *effect) {
-    tonewire_effect *fx = (tonewire_effect *)effect;
-    if (!fx) return;
-    if (fx->type == TONEWIRE_EFFECT_VST3) tonewire_vst3_gui_close(fx);
-    else if (fx->type == TONEWIRE_EFFECT_CLAP) tonewire_clap_gui_close(fx);
-    else if (fx->type == TONEWIRE_EFFECT_BRIDGE) tonewire_bridge_editor_close(fx);
+    tonewire_plugins_editor_close((tonewire_effect *)effect);
 }
 
 /*
@@ -1087,60 +969,13 @@ int tonewire_engine_start(void *handle) {
     tonewire_engine *e = (tonewire_engine *)handle;
     if (!e || e->running) return e ? 0 : -1;
 
-    AudioComponentDescription desc = {0};
-    desc.componentType = kAudioUnitType_Output;
-    /* DefaultOutput follows the user's output device and converts sample rate for us, so
-     * the synth can stay at its own rate regardless of what the hardware runs at. */
-    desc.componentSubType = kAudioUnitSubType_DefaultOutput;
-    desc.componentManufacturer = kAudioUnitManufacturer_Apple;
-
-    AudioComponent comp = AudioComponentFindNext(NULL, &desc);
-    if (!comp) return -1;
-    if (AudioComponentInstanceNew(comp, &e->unit) != noErr) return -1;
-
-    AudioStreamBasicDescription fmt = {0};
-    fmt.mSampleRate = e->sample_rate;
-    fmt.mFormatID = kAudioFormatLinearPCM;
-    /* Non-interleaved float: mBuffers[0] is left, [1] is right, which is exactly the
-     * planar layout the mixer already works in. */
-    fmt.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked |
-                       kAudioFormatFlagIsNonInterleaved;
-    fmt.mFramesPerPacket = 1;
-    fmt.mChannelsPerFrame = 2;
-    fmt.mBitsPerChannel = 32;
-    fmt.mBytesPerFrame = sizeof(float);
-    fmt.mBytesPerPacket = sizeof(float);
-
-    if (AudioUnitSetProperty(e->unit, kAudioUnitProperty_StreamFormat,
-                             kAudioUnitScope_Input, 0, &fmt, sizeof(fmt)) != noErr) {
-        AudioComponentInstanceDispose(e->unit);
-        e->unit = NULL;
-        return -1;
-    }
-
-    UInt32 max_frames = (UInt32)e->capacity;
-    AudioUnitSetProperty(e->unit, kAudioUnitProperty_MaximumFramesPerSlice,
-                         kAudioUnitScope_Global, 0, &max_frames, sizeof(max_frames));
-
-    AURenderCallbackStruct cb = {0};
-    cb.inputProc = tonewire_render;
-    cb.inputProcRefCon = e;
-    if (AudioUnitSetProperty(e->unit, kAudioUnitProperty_SetRenderCallback,
-                             kAudioUnitScope_Input, 0, &cb, sizeof(cb)) != noErr) {
-        AudioComponentInstanceDispose(e->unit);
-        e->unit = NULL;
-        return -1;
-    }
-
-    if (AudioUnitInitialize(e->unit) != noErr) {
-        AudioComponentInstanceDispose(e->unit);
-        e->unit = NULL;
-        return -1;
-    }
-    if (AudioOutputUnitStart(e->unit) != noErr) {
-        AudioUnitUninitialize(e->unit);
-        AudioComponentInstanceDispose(e->unit);
-        e->unit = NULL;
+    /* The device converts to the hardware's rate if it differs, so the synth stays at its
+     * own rate whatever the output runs at. */
+    e->device = tonewire_device_open(e->sample_rate, e->capacity, tonewire_render, e);
+    if (!e->device) return -1;
+    if (tonewire_device_start(e->device) != 0) {
+        tonewire_device_close(e->device);
+        e->device = NULL;
         return -1;
     }
 
@@ -1151,10 +986,9 @@ int tonewire_engine_start(void *handle) {
 void tonewire_engine_stop(void *handle) {
     tonewire_engine *e = (tonewire_engine *)handle;
     if (!e || !e->running) return;
-    AudioOutputUnitStop(e->unit);
-    AudioUnitUninitialize(e->unit);
-    AudioComponentInstanceDispose(e->unit);
-    e->unit = NULL;
+    tonewire_device_stop(e->device);
+    tonewire_device_close(e->device);
+    e->device = NULL;
     e->running = 0;
 }
 
@@ -1174,7 +1008,8 @@ void tonewire_engine_destroy(void *handle) {
         tonewire_effect_destroy(e->instruments[s]);
         e->instruments[s] = NULL;
     }
-    pthread_mutex_destroy(&e->producer_lock);
+    if (e->synth.release) e->synth.release(e->synth.context);
+    tonewire_lock_destroy(&e->producer_lock);
     free(e->fx);
     free(e->fx_storage);
     free(e->dry);
