@@ -4,7 +4,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
-res="$here/../src/main/resources/tonewire"
+res="$here/../src/jvmMain/resources/tonewire"
 name="tonewire-plugin-host"
 
 build() {

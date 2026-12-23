@@ -15,7 +15,7 @@ set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 # The engine's resource folder; NativeBundle extracts it at runtime.
-res="$here/../src/main/resources/tonewire"
+res="$here/../src/jvmMain/resources/tonewire"
 lib="libtonewire.dylib"
 
 archs=(arm64 x86_64)

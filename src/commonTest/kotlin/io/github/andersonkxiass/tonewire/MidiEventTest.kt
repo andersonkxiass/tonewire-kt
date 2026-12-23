@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: MIT
+package io.github.andersonkxiass.tonewire
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+
+/**
+ * The packed format is the contract with the C engine on every platform
+ * (`type(8) | channel(8) | data1(8) | data2(8)`, tonewire_engine.h), so it is pinned here,
+ * in common code, where each target runs it.
+ */
+class MidiEventTest {
+
+    @Test
+    fun aNoteOnPacksTypeChannelKeyAndVelocity() {
+        assertEquals(0x01_03_3C_64, MidiEvent.noteOn(channel = 3, key = 60, velocity = 100))
+        assertEquals(MidiEvent.NOTE_ON, MidiEvent.typeOf(MidiEvent.noteOn(3, 60, 100)))
+        assertEquals(3, MidiEvent.channelOf(MidiEvent.noteOn(3, 60, 100)))
+    }
+
+    @Test
+    fun aBendSplitsFourteenBitsLowByteFirstAndIsClamped() {
+        // 8192 at rest: low seven bits 0, high seven bits 64.
+        assertEquals(0x03_00_00_40, MidiEvent.pitchBend(0, 8192))
+        assertEquals(MidiEvent.pitchBend(0, 16383), MidiEvent.pitchBend(0, 99_999))
+        assertEquals(MidiEvent.pitchBend(0, 0), MidiEvent.pitchBend(0, -5))
+    }
+
+    @Test
+    fun theEffectCodesMatchTheCEnum() {
+        // tonewire_effects.h: REVERB=1, DELAY=2, GATE=3, OVERDRIVE=4.
+        assertEquals(listOf(1, 2, 3, 4), BuiltInEffect.entries.map { it.code })
+        assertEquals(BuiltInEffect.OVERDRIVE, BuiltInEffect.of(4))
+        assertEquals(null, BuiltInEffect.of(100))
+    }
+}

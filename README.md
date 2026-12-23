@@ -83,11 +83,23 @@ includeBuild("../tonewire-kt")
 ```
 
 ```kotlin
-// build.gradle.kts
+// build.gradle.kts, a JVM project
 dependencies {
     implementation("io.github.andersonkxiass:tonewire")
 }
+
+// or a Kotlin Multiplatform one
+kotlin {
+    sourceSets {
+        jvmMain.dependencies { implementation("io.github.andersonkxiass:tonewire") }
+    }
+}
 ```
+
+It is a Kotlin Multiplatform library. Its only target so far is the JVM (macOS, over JNA);
+`commonMain` holds what every target will share - `MidiEvent`, `BuiltInEffect`, the plugin
+slots - and the engine is portable C (see [Portable core](#portable-core)), so Android and
+iOS bindings are what is left to add.
 
 Your Kotlin version must match this build's (`gradle/libs.versions.toml`): a composite
 build runs one Kotlin Gradle plugin.
@@ -149,7 +161,7 @@ engine.OfflineRender(1024).use { render ->
 ## Native build
 
 The prebuilt `libtonewire.dylib` and `tonewire-plugin-host` (arm64 and x86_64) are in
-`src/main/resources/tonewire/`. To rebuild them after editing `native/`:
+`src/jvmMain/resources/tonewire/`. To rebuild them after editing `native/`:
 
 ```
 native/build-tonewire-macos.sh        # the library (~6 min: the NAM sources are C++20)
@@ -165,7 +177,7 @@ with AVX2 and FMA (about 25% less CPU), so it needs a Haswell or later Intel Mac
 ## Tests
 
 ```
-./gradlew test
+./gradlew jvmTest
 ```
 
 The live-audio tests list the real devices and open a route only when microphone access
@@ -175,7 +187,7 @@ The playback tests render offline against a stand-in synth, and open the output 
 (playing silence). To also run them against a real FluidSynth and SoundFont:
 
 ```
-./gradlew test -Dtonewire.test.fluidsynth=/path/libfluidsynth.dylib \
+./gradlew jvmTest -Dtonewire.test.fluidsynth=/path/libfluidsynth.dylib \
                -Dtonewire.test.soundfont=/path/bank.sf2
 ```
 
