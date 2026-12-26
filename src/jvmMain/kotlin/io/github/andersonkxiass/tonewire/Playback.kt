@@ -11,10 +11,16 @@ import com.sun.jna.Pointer
  * The synth the engine plays through: a FluidSynth instance that the caller made, loaded
  * its SoundFonts into, and keeps alive for as long as the engine runs.
  *
- * The engine neither links nor ships FluidSynth. It takes the synth's [address] (for a
+ * The engine does not link FluidSynth. It takes the synth's [address] (for a
  * JNA `Pointer`, `Pointer.nativeValue(pointer)`) and looks up `fluid_synth_process`,
  * `_noteon`, `_noteoff`, `_cc`, `_pitch_bend` and `_all_notes_off` in [library]: a path,
  * or a name the system resolves. It must be the library the synth came from.
+ *
+ * For macOS the jar carries a self-contained FluidSynth, for an app that has none of
+ * its own: libfluidsynth and its whole dependency chain, rewired to @loader_path, under
+ * `native/macos-<arch>/` with a `manifest.txt` naming every file. A jar cannot be
+ * listed, so an app extracts the files the manifest names into one folder and loads
+ * `libfluidsynth.dylib` from there.
  *
  * Make the synth with `synth.audio-groups` and `synth.audio-channels` set to the engine's
  * channel count: each MIDI channel then renders to its own stereo pair, which is what

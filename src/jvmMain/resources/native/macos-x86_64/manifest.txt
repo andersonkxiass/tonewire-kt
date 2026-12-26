@@ -1,0 +1,16 @@
+libFLAC.14.dylib
+libfluidsynth.3.dylib
+libfluidsynth.dylib
+libglib-2.0.0.dylib
+libgthread-2.0.0.dylib
+libintl.8.dylib
+libmp3lame.0.dylib
+libmpg123.0.dylib
+libogg.0.dylib
+libopus.0.dylib
+libpcre2-8.0.dylib
+libportaudio.2.dylib
+libreadline.8.dylib
+libsndfile.1.dylib
+libvorbis.0.dylib
+libvorbisenc.2.dylib

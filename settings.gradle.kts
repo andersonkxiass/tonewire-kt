@@ -21,3 +21,8 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
+
+// GeneralUser GS as a classpath resource, for apps that want a General MIDI bank to
+// load into the synth: io.github.andersonkxiass:tonewire-soundbank.
+include(":tonewire-soundbank")
+project(":tonewire-soundbank").projectDir = file("soundbank")
