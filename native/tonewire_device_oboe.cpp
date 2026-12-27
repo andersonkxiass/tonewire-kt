@@ -39,6 +39,7 @@ struct tonewire_device : public oboe::AudioStreamDataCallback, public oboe::Audi
     std::unique_ptr<oboe::LatencyTuner> tuner;
     std::atomic<bool> wanted{false}; // started and not stopped since
     std::thread restarter;
+    std::atomic<int> recoveries{0};
 
     bool open_stream() {
         oboe::AudioStreamBuilder builder;
@@ -104,6 +105,7 @@ struct tonewire_device : public oboe::AudioStreamDataCallback, public oboe::Audi
             if (!wanted.load()) return;
             close_stream();
             if (open_stream() && stream->requestStart() == oboe::Result::OK) {
+                recoveries.fetch_add(1);
                 __android_log_print(ANDROID_LOG_INFO, LOG_TAG, "output stream reopened");
             } else {
                 __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, "output stream could not be reopened");
@@ -164,6 +166,13 @@ void tonewire_device_close(tonewire_device *d) {
     }
     delete d;
 }
+
+int tonewire_device_recoveries(tonewire_device *d) {
+    return d ? d->recoveries.load() : 0;
+}
+
+/* Oboe reports a lost stream itself (ErrorDisconnected); there is no stall to stage. */
+void tonewire_device_test_stall(tonewire_device *) {}
 
 double tonewire_device_latency_ms(tonewire_device *d) {
     if (!d) return -1.0;

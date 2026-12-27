@@ -1023,6 +1023,16 @@ int64_t tonewire_engine_late_events(void *handle) {
     return atomic_load_explicit(&e->late_events, memory_order_relaxed);
 }
 
+int tonewire_engine_output_recoveries(void *handle) {
+    tonewire_engine *e = (tonewire_engine *)handle;
+    return e && e->device ? tonewire_device_recoveries(e->device) : 0;
+}
+
+void tonewire_engine_test_stall_output(void *handle) {
+    tonewire_engine *e = (tonewire_engine *)handle;
+    if (e && e->device) tonewire_device_test_stall(e->device);
+}
+
 int tonewire_engine_start(void *handle) {
     tonewire_engine *e = (tonewire_engine *)handle;
     if (!e || e->running) return e ? 0 : -1;

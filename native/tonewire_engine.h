@@ -58,6 +58,10 @@ float tonewire_engine_master_peak(void *handle);
 void tonewire_engine_clear_meters(void *handle);
 double tonewire_engine_latency_ms(void *handle);
 int tonewire_engine_xruns(void *handle);
+/* Times the output was lost while running and opened again (see tonewire_device.h). */
+int tonewire_engine_output_recoveries(void *handle);
+/* Tests only: stage an output that dies under a running stream. */
+void tonewire_engine_test_stall_output(void *handle);
 
 #ifdef __cplusplus
 }

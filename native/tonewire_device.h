@@ -30,6 +30,12 @@ void tonewire_device_close(tonewire_device *device);
 /* What the platform says the output latency is, in milliseconds, or a negative number
  * when it will not say; the engine then estimates from the block size. */
 double tonewire_device_latency_ms(tonewire_device *device);
+/* How many times the output was lost while running and opened again on the default
+ * device (headphones unplugged, a USB interface pulled). */
+int tonewire_device_recoveries(tonewire_device *device);
+/* Tests only: the render thread stops being called, as a device that died under a
+ * running stream does, until the device notices and opens the output again. */
+void tonewire_device_test_stall(tonewire_device *device);
 
 #ifdef __cplusplus
 }

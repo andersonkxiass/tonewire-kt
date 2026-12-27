@@ -349,6 +349,53 @@ class PlaybackTest {
         const val GAIN_ID = "io.github.andersonkxiass.tonewire.test.gain"
         const val MULTI_ID = "io.github.andersonkxiass.tonewire.test.multi"
     }
+
+    /**
+     * Headphones pulled from a Mac's jack take their device with them, and the stream can
+     * be left started with nothing calling back: the clock stopped, and every play after a
+     * no-op on an engine that thought it was running. The device notices and reopens the
+     * default output.
+     */
+    @Test
+    fun anOutputThatDiesUnderARunningStreamIsOpenedAgain() {
+        val engine = engine(capacity = 4096)
+        try {
+            engine.start()
+        } catch (e: PlaybackException) {
+            println("[skip] no output device: ${e.message}")
+            return
+        }
+        val native = NativeBundle.engineLibrary()!!.let { Native.load(it.absolutePath, DeviceTestLib::class.java) }
+        val handle = PlaybackEngine::class.java.getDeclaredField("handle").apply { isAccessible = true }.get(engine) as Pointer
+        Thread.sleep(300)
+        assertTrue(engine.samplePosition > 0, "the device is pulling blocks")
+
+        native.tonewire_engine_test_stall_output(handle)
+        Thread.sleep(150)
+        val frozen = engine.samplePosition
+        Thread.sleep(300)
+        assertEquals(frozen, engine.samplePosition, "the staged stall stops the clock, as the dead device did")
+
+        val deadline = System.currentTimeMillis() + 4000
+        while (engine.samplePosition == frozen && System.currentTimeMillis() < deadline) Thread.sleep(50)
+        assertTrue(engine.samplePosition > frozen, "the clock runs again once the output is reopened")
+        assertEquals(1, native.tonewire_engine_output_recoveries(handle))
+        assertTrue(engine.isRunning)
+
+        // And a pause and play after it go on as before.
+        engine.stop()
+        engine.start()
+        val resumed = engine.samplePosition
+        Thread.sleep(300)
+        assertTrue(engine.samplePosition > resumed)
+        engine.stop()
+    }
+
+    @Suppress("FunctionName")
+    internal interface DeviceTestLib : com.sun.jna.Library {
+        fun tonewire_engine_test_stall_output(handle: Pointer)
+        fun tonewire_engine_output_recoveries(handle: Pointer): Int
+    }
 }
 
 @Suppress("FunctionName")
