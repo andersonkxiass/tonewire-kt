@@ -143,6 +143,12 @@ actual class PlaybackEngine private constructor(
     /** Events applied after their sample because they were queued too late. */
     actual val lateEvents: Long get() = lib.tonewire_engine_late_events(engine)
 
+    /** Output blocks rendered later than their deadline since the engine opened: each a click. */
+    val lateBlocks: Long get() = lib.tonewire_engine_output_late_blocks(engine)
+
+    /** The worst output block's render time as a share of its deadline (1 = exactly on time); [reset] starts again. */
+    fun peakLoad(reset: Boolean = false): Double = lib.tonewire_engine_output_peak_load(engine, if (reset) 1 else 0) / 1000.0
+
     // ---- inserts and instruments ----------------------------------------------------
 
     /**
@@ -473,6 +479,8 @@ internal interface TonewirePlaybackLib : Library {
     fun tonewire_engine_clear_events(engine: Pointer)
     fun tonewire_engine_sample_position(engine: Pointer): Long
     fun tonewire_engine_late_events(engine: Pointer): Long
+    fun tonewire_engine_output_late_blocks(engine: Pointer): Long
+    fun tonewire_engine_output_peak_load(engine: Pointer, reset: Int): Int
 
     fun tonewire_engine_insert_slots(): Int
     fun tonewire_engine_render_offline(

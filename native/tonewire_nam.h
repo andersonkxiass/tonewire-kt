@@ -21,6 +21,7 @@ extern "C" {
 #endif
 
 typedef struct tonewire_nam tonewire_nam;
+struct tonewire_effect;
 
 /*
  * Loads `path` for a stream at `sample_rate` handing blocks of at most `max_frames`.
@@ -51,6 +52,19 @@ int tonewire_nam_is_impulse_response(const tonewire_nam *model);
  * own plugin normalizes to. 1 when the model does not know how loud it is.
  */
 float tonewire_nam_normalizing_gain(const tonewire_nam *model);
+
+/*
+ * An insert from a plugin id "nam:<path>": the capture at <path> (or an impulse response,
+ * if it ends in .wav), the strip summed to mono through it, normalized as NAM's plugin
+ * does, and sent to both sides. Null (and why, on stderr) if the file will not load.
+ */
+int tonewire_nam_is_id(const char *plugin_id);
+
+/* For a slimmable capture (an A2 file carries a Lite and a Full model): 0 .. 1, the
+ * smallest to the largest. Returns 0 if the capture is not slimmable. Not on the audio
+ * thread. An insert id may end in "|size=<0..1>" to load at that size. */
+int tonewire_nam_set_size(tonewire_nam *model, double size);
+struct tonewire_effect *tonewire_nam_effect_create(const char *plugin_id, double sample_rate, unsigned int max_frames);
 
 #ifdef __cplusplus
 }

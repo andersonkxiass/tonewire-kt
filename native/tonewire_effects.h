@@ -43,7 +43,10 @@ enum {
     /* A VST3 plugin; see tonewire_vst3.h. Same vtable again. */
     TONEWIRE_EFFECT_VST3 = 102,
     /* A sampled instrument in SFZ, played by sfizz; see tonewire_sfizz.h. */
-    TONEWIRE_EFFECT_SFZ = 103
+    TONEWIRE_EFFECT_SFZ = 103,
+    /* A Neural Amp Modeler capture (.nam) or a cabinet impulse response (.wav) as an insert;
+     * see tonewire_nam.h. Same vtable again. */
+    TONEWIRE_EFFECT_NAM = 104
 };
 
 /* Parameter indices, per effect type. Mirrored by EffectType.Param in Kotlin. */

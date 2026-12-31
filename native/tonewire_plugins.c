@@ -8,6 +8,7 @@
  */
 
 #include "tonewire_sfizz.h"
+#include "tonewire_nam.h"
 #include "tonewire_plugins.h"
 #include "tonewire_bridge.h"
 #include "tonewire_clap.h"
@@ -65,6 +66,9 @@ tonewire_effect *tonewire_plugins_create(const char *plugin_id, int as_instrumen
     /* Not a plugin at all, so never bridged: an SFZ file played in this process. */
     if (tonewire_sfizz_is_id(plugin_id))
         return as_instrument ? tonewire_sfizz_create(plugin_id, sample_rate, max_frames) : NULL;
+    /* An amp capture or a cabinet response: an effect, also in this process. */
+    if (tonewire_nam_is_id(plugin_id))
+        return as_instrument ? NULL : tonewire_nam_effect_create(plugin_id, sample_rate, max_frames);
     if (g_plugin_host[0]) {
         tonewire_effect *bridged = tonewire_bridge_create(g_plugin_host,
                                                           tonewire_clap_get_search_path(),

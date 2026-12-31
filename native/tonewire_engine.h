@@ -60,6 +60,9 @@ double tonewire_engine_latency_ms(void *handle);
 int tonewire_engine_xruns(void *handle);
 /* Times the output was lost while running and opened again (see tonewire_device.h). */
 int tonewire_engine_output_recoveries(void *handle);
+/* How the output keeps up: see tonewire_device_late_blocks and _peak_load. */
+int64_t tonewire_engine_output_late_blocks(void *handle);
+int tonewire_engine_output_peak_load(void *handle, int reset);
 /* Tests only: stage an output that dies under a running stream. */
 void tonewire_engine_test_stall_output(void *handle);
 

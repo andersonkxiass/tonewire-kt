@@ -252,6 +252,21 @@ class PlaybackTest {
     }
 
     @Test
+    fun anAmpCaptureIsAnInsert() {
+        if (!available()) return
+        val engine = engine()
+        val render = engine.offline()
+        engine.at(0, MidiEvent.noteOn(0, 60, 127))
+        val capture = File("native/testdata/nam/wavenet.nam").absolutePath
+        assertTrue(engine.setInsertPlugin(0, 0, "nam:$capture"))
+        render.render(512)
+        assertTrue(engine.isOccupied(PluginSlot.Insert(0, 0)))
+        assertFalse(render.stemLeft(0, 512).all { it == 0.5f }, "the capture changed the strip")
+        assertFalse(engine.setInsertPlugin(0, 1, "nam:/no/such/capture.nam"))
+        assertFalse(engine.setInstrument(1, "nam:$capture"), "a capture takes no notes")
+    }
+
+    @Test
     fun aClapInsertOnTheMaster() {
         if (!available()) return
         ClapPlugins.setSearchPath(File("native/testdata").absolutePath)

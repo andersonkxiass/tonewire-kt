@@ -171,6 +171,22 @@ int tonewire_device_recoveries(tonewire_device *d) {
     return d ? d->recoveries.load() : 0;
 }
 
+/* Oboe counts the underruns itself - the gaps a listener hears - so that is the answer. */
+int64_t tonewire_device_late_blocks(tonewire_device *d) {
+    if (!d) return 0;
+    std::lock_guard<std::mutex> hold(d->lock);
+    if (!d->stream) return 0;
+    auto xruns = d->stream->getXRunCount();
+    return xruns ? (int64_t)xruns.value() : 0;
+}
+
+/* Not timed here: Oboe reports underruns, not how close each block came. */
+int tonewire_device_peak_load(tonewire_device *d, int reset) {
+    (void)d;
+    (void)reset;
+    return 0;
+}
+
 /* Oboe reports a lost stream itself (ErrorDisconnected); there is no stall to stage. */
 void tonewire_device_test_stall(tonewire_device *) {}
 

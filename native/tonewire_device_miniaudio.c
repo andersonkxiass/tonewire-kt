@@ -23,6 +23,7 @@
  * CoreAudio and AudioToolbox, and a symbol that fails to bind should fail at load. */
 #define MA_NO_RUNTIME_LINKING
 #endif
+#include <time.h>
 #include "vendor/miniaudio/miniaudio.h"
 
 #include "tonewire_device.h"
@@ -69,7 +70,19 @@ struct tonewire_device {
     atomic_int stalled;         /* tests: the callback returns without rendering */
     atomic_int recoveries;
     int initialised;
+    double sample_rate;
+    /* How the render keeps up: blocks that took longer than the audio they made (each a
+     * gap the listener hears as a click), and the worst block's time over its deadline,
+     * in thousandths. */
+    atomic_uint_fast64_t late_blocks;
+    atomic_int peak_load;
 };
+
+static double now_seconds(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
+}
 
 static void data_callback(ma_device *ma, void *output, const void *input, ma_uint32 frame_count) {
     (void)input;
@@ -80,6 +93,7 @@ static void data_callback(ma_device *ma, void *output, const void *input, ma_uin
         return;
     }
     atomic_fetch_add_explicit(&d->calls, 1, memory_order_relaxed);
+    const double started = now_seconds();
     ma_uint32 done = 0;
     while (done < frame_count) {
         int frames = (int)(frame_count - done);
@@ -92,6 +106,12 @@ static void data_callback(ma_device *ma, void *output, const void *input, ma_uin
         }
         done += (ma_uint32)frames;
     }
+    const double took = now_seconds() - started;
+    const double deadline = (double)frame_count / d->sample_rate;
+    const int load = (int)(took / deadline * 1000.0);
+    if (load > atomic_load_explicit(&d->peak_load, memory_order_relaxed))
+        atomic_store_explicit(&d->peak_load, load, memory_order_relaxed);
+    if (took > deadline) atomic_fetch_add_explicit(&d->late_blocks, 1, memory_order_relaxed);
 }
 
 static void notification_callback(const ma_device_notification *note) {
@@ -179,11 +199,17 @@ tonewire_device *tonewire_device_open(double sample_rate, int max_frames,
     config.playback.format = ma_format_f32;
     config.playback.channels = 2;
     config.sampleRate = (ma_uint32)sample_rate;
+    d->sample_rate = sample_rate;
     config.dataCallback = data_callback;
     config.notificationCallback = notification_callback;
     config.pUserData = d;
-    /* Low latency is miniaudio's default profile; said here so it is a decision. */
+    /* Low latency is miniaudio's default profile; said here so it is a decision. Its
+     * 10 ms period, though, left no room: a band with two amp captures and two sampled
+     * guitars rendered a block in 105% of its time now and then, and each such block is a
+     * click. Playback schedules ahead, so a 20 ms period costs nothing that is heard and
+     * gives every block twice the room. (Live input has its own device, kept short.) */
     config.performanceProfile = ma_performance_profile_low_latency;
+    config.periodSizeInMilliseconds = 20;
     /* Output only: nothing is read back, so there is nothing to clip or pre-silence. */
     config.noPreSilencedOutputBuffer = MA_TRUE;
     config.noClip = MA_TRUE;
@@ -236,6 +262,15 @@ double tonewire_device_latency_ms(tonewire_device *d) {
 
 int tonewire_device_recoveries(tonewire_device *d) {
     return d ? atomic_load(&d->recoveries) : 0;
+}
+
+int64_t tonewire_device_late_blocks(tonewire_device *d) {
+    return d ? (int64_t)atomic_load(&d->late_blocks) : 0;
+}
+
+int tonewire_device_peak_load(tonewire_device *d, int reset) {
+    if (!d) return 0;
+    return reset ? atomic_exchange(&d->peak_load, 0) : atomic_load(&d->peak_load);
 }
 
 void tonewire_device_test_stall(tonewire_device *d) {

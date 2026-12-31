@@ -45,7 +45,7 @@
 
 /* Insert slots per strip, and on the master bus. Four is the usual working number
  * before anyone reaches for a bus. */
-#define TONEWIRE_INSERT_SLOTS 4
+#define TONEWIRE_INSERT_SLOTS 8
 /* Messages sent to play now rather than at a sample: a key pressed, a program chosen.
  * Power of two, like the event ring. */
 #define TONEWIRE_IMMEDIATE_CAPACITY 1024
@@ -1026,6 +1026,16 @@ int64_t tonewire_engine_late_events(void *handle) {
 int tonewire_engine_output_recoveries(void *handle) {
     tonewire_engine *e = (tonewire_engine *)handle;
     return e && e->device ? tonewire_device_recoveries(e->device) : 0;
+}
+
+int64_t tonewire_engine_output_late_blocks(void *handle) {
+    tonewire_engine *e = (tonewire_engine *)handle;
+    return e && e->device ? tonewire_device_late_blocks(e->device) : 0;
+}
+
+int tonewire_engine_output_peak_load(void *handle, int reset) {
+    tonewire_engine *e = (tonewire_engine *)handle;
+    return e && e->device ? tonewire_device_peak_load(e->device, reset) : 0;
 }
 
 void tonewire_engine_test_stall_output(void *handle) {

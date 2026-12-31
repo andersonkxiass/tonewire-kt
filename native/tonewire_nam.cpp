@@ -6,6 +6,7 @@
 
 #include "NAM/dsp.h"
 #include "NAM/get_dsp.h"
+#include "NAM/slimmable.h"
 
 #include <algorithm>
 #include <cmath>
@@ -14,6 +15,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <vector>
 #include <vector>
 
 namespace {
@@ -128,4 +130,100 @@ extern "C" float tonewire_nam_normalizing_gain(const tonewire_nam *model) {
     if (!model || !model->dsp->HasLoudness()) return 1.f;
     const double loudness = model->dsp->GetLoudness();
     return (float)std::pow(10.0, (kTargetLoudnessDb - loudness) / 20.0);
+}
+
+/* ------------------------------------------------------------------ */
+/* As an insert on a playback strip.                                  */
+/* ------------------------------------------------------------------ */
+
+#include "tonewire_effects.h"
+#include <cstdio>
+#include <cstdlib>
+
+namespace {
+
+struct nam_insert {
+    tonewire_nam *model = nullptr;
+    float normalize = 1.0f;
+    int max_frames = 0;
+    std::vector<float> mono;
+};
+
+void nam_insert_process(void *state, float *left, float *right, int frames) {
+    auto *n = static_cast<nam_insert *>(state);
+    for (int done = 0; done < frames;) {
+        const int count = std::min(frames - done, n->max_frames);
+        for (int i = 0; i < count; i++) n->mono[i] = 0.5f * (left[done + i] + right[done + i]);
+        tonewire_nam_process(n->model, n->mono.data(), count);
+        for (int i = 0; i < count; i++) {
+            const float y = n->mono[i] * n->normalize;
+            left[done + i] = y;
+            right[done + i] = y;
+        }
+        done += count;
+    }
+}
+
+void nam_insert_set_param(void *, int, float) {}
+void nam_insert_reset(void *) {}
+
+void nam_insert_destroy(void *state) {
+    auto *n = static_cast<nam_insert *>(state);
+    if (!n) return;
+    if (n->model) tonewire_nam_free(n->model);
+    delete n;
+}
+
+constexpr const char *kNamPrefix = "nam:";
+
+} // namespace
+
+extern "C" int tonewire_nam_set_size(tonewire_nam *model, double size) {
+    if (!model || !model->dsp) return 0;
+    auto *slim = dynamic_cast<nam::SlimmableModel *>(model->dsp.get());
+    if (!slim) return 0;
+    slim->SetSlimmableSize(std::clamp(size, 0.0, 1.0));
+    return 1;
+}
+
+extern "C" int tonewire_nam_is_id(const char *plugin_id) {
+    return plugin_id && std::strncmp(plugin_id, kNamPrefix, std::strlen(kNamPrefix)) == 0;
+}
+
+extern "C" tonewire_effect *tonewire_nam_effect_create(const char *plugin_id, double sample_rate, unsigned int max_frames) {
+    if (!tonewire_nam_is_id(plugin_id) || sample_rate <= 0) return nullptr;
+    const int frames = max_frames > 0 ? (int)max_frames : 4096;
+    std::string path(plugin_id + std::strlen(kNamPrefix));
+    double size = -1;
+    const auto bar = path.rfind("|size=");
+    if (bar != std::string::npos) {
+        size = std::atof(path.c_str() + bar + 6);
+        path.resize(bar);
+    }
+    char error[256] = {0};
+    tonewire_nam *model = tonewire_nam_load(path.c_str(), sample_rate, frames, error, sizeof error);
+    if (!model) {
+        std::fprintf(stderr, "[nam] %s: %s\n", plugin_id, error);
+        return nullptr;
+    }
+    auto *state = new (std::nothrow) nam_insert();
+    auto *effect = static_cast<tonewire_effect *>(std::calloc(1, sizeof(tonewire_effect)));
+    if (!state || !effect) {
+        tonewire_nam_free(model);
+        delete state;
+        std::free(effect);
+        return nullptr;
+    }
+    if (size >= 0) tonewire_nam_set_size(model, size);
+    state->model = model;
+    state->normalize = tonewire_nam_normalizing_gain(model);
+    state->max_frames = frames;
+    state->mono.assign((size_t)frames, 0.0f);
+    effect->state = state;
+    effect->type = TONEWIRE_EFFECT_NAM;
+    effect->process = nam_insert_process;
+    effect->set_param = nam_insert_set_param;
+    effect->reset = nam_insert_reset;
+    effect->destroy = nam_insert_destroy;
+    return effect;
 }
