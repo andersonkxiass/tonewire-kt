@@ -7,6 +7,7 @@
  * plugins at all. See tonewire_plugins.h.
  */
 
+#include "tonewire_sfizz.h"
 #include "tonewire_plugins.h"
 #include "tonewire_bridge.h"
 #include "tonewire_clap.h"
@@ -61,6 +62,9 @@ static const char *vst3_id_of(const char *plugin_id) {
 /* Build a plugin the way the user asked for it: in its own process, or in this one. */
 tonewire_effect *tonewire_plugins_create(const char *plugin_id, int as_instrument,
                                          double sample_rate, uint32_t max_frames) {
+    /* Not a plugin at all, so never bridged: an SFZ file played in this process. */
+    if (tonewire_sfizz_is_id(plugin_id))
+        return as_instrument ? tonewire_sfizz_create(plugin_id, sample_rate, max_frames) : NULL;
     if (g_plugin_host[0]) {
         tonewire_effect *bridged = tonewire_bridge_create(g_plugin_host,
                                                           tonewire_clap_get_search_path(),
@@ -93,6 +97,11 @@ void tonewire_plugins_send_midi(tonewire_effect *instrument, int32_t msg) {
     /* A plugin in another process takes the message as it is packed and unpacks it over
      * there; one hosted here is called directly. Everything else about them is identical,
      * which is what the shared vtable is for. */
+    if (instrument->type == TONEWIRE_EFFECT_SFZ) {
+        tonewire_sfizz_send_midi(instrument, msg);
+        return;
+    }
+
     if (instrument->type == TONEWIRE_EFFECT_BRIDGE) {
         tonewire_bridge_queue_midi(instrument, msg);
         return;
@@ -131,6 +140,10 @@ void tonewire_plugins_send_midi(tonewire_effect *instrument, int32_t msg) {
 }
 
 void tonewire_plugins_all_notes_off(tonewire_effect *instrument, int channel) {
+    if (instrument->type == TONEWIRE_EFFECT_SFZ) {
+        tonewire_sfizz_all_notes_off(instrument);
+        return;
+    }
     tonewire_clap_all_notes_off(instrument, channel);
 }
 

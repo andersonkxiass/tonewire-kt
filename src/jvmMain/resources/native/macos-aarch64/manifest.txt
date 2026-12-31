@@ -14,3 +14,4 @@ libreadline.8.dylib
 libsndfile.1.dylib
 libvorbis.0.dylib
 libvorbisenc.2.dylib
+libsfizz.dylib

@@ -33,7 +33,9 @@ enum {
      * so nothing downstream can tell the difference. */
     TONEWIRE_EFFECT_BRIDGE = 101,
     /* A VST3 plugin; see tonewire_vst3.h. Same vtable again. */
-    TONEWIRE_EFFECT_VST3 = 102
+    TONEWIRE_EFFECT_VST3 = 102,
+    /* A sampled instrument in SFZ, played by sfizz; see tonewire_sfizz.h. */
+    TONEWIRE_EFFECT_SFZ = 103
 };
 
 /* Parameter indices, per effect type. Mirrored by EffectType.Param in Kotlin. */
