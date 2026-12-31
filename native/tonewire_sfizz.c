@@ -11,13 +11,17 @@
  * without it still runs and the channel simply stays on the synth.
  *
  * The plugin id is   sfz:<libsfizz path>|<.sfz path>[|<cc>=<value>,<cc>=<value>...]
- * The controller list is the instrument's own setting (an archtop's pickup blend, say),
- * applied once after loading.
+ * The list holds the instrument's own settings, applied once after loading: `vol=-4`
+ * trims the instrument's output by 4 dB, to sit with the soundbank's band, and `100=0` sets
+ * CC 100 to 0 (an archtop's pickup blend, say). An item `20>100` instead renames CC 20 to
+ * 100 for good, so the caller can turn a control whose own number the score uses for
+ * something else.
  */
 
 #include "tonewire_sfizz.h"
 
 #include <dlfcn.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,12 +48,22 @@ typedef struct {
     bend_fn bend;
     render_fn render;
     silence_fn all_sound_off;
+    /* Controllers renamed on the way in: remap[n] is what sfizz hears for CC n, or -1 to
+     * keep n. Lets a caller reach a control the bookkeeping filter would drop. */
+    signed char remap[128];
+    float trim; /* linear, on the rendered block */
 } sfz_state;
 
 static void sfz_process(void *state, float *left, float *right, int frames) {
     sfz_state *s = (sfz_state *)state;
     float *channels[2] = {left, right};
     s->render(s->synth, channels, 2, frames);
+    if (s->trim != 1.0f) {
+        for (int i = 0; i < frames; i++) {
+            left[i] *= s->trim;
+            right[i] *= s->trim;
+        }
+    }
 }
 
 static void sfz_set_param(void *state, int index, float value) {
@@ -89,6 +103,8 @@ tonewire_effect *tonewire_sfizz_create(const char *id, double sample_rate, uint3
 
     sfz_state *s = (sfz_state *)calloc(1, sizeof(sfz_state));
     if (!s) return NULL;
+    memset(s->remap, -1, sizeof s->remap);
+    s->trim = 1.0f;
     tonewire_effect *fx = NULL;
 
     s->lib = dlopen(spec, RTLD_NOW | RTLD_LOCAL);
@@ -131,6 +147,16 @@ tonewire_effect *tonewire_sfizz_create(const char *id, double sample_rate, uint3
 
     for (char *item = ccs ? strtok(ccs, ",") : NULL; item; item = strtok(NULL, ",")) {
         int number, value;
+        float db;
+        if (sscanf(item, "vol=%f", &db) == 1) {
+            s->trim = powf(10.0f, db / 20.0f);
+            continue;
+        }
+        if (sscanf(item, "%d>%d", &number, &value) == 2 &&
+            number >= 0 && number < 128 && value >= 0 && value < 128) {
+            s->remap[number] = (signed char)value;
+            continue;
+        }
         if (sscanf(item, "%d=%d", &number, &value) == 2 &&
             number >= 0 && number < 128 && value >= 0 && value < 128)
             s->cc(s->synth, 0, number, value);
@@ -182,7 +208,8 @@ void tonewire_sfizz_send_midi(tonewire_effect *fx, int32_t message) {
             return;
         case 2:
             if (d1 == 120 || d1 == 123) { tonewire_sfizz_all_notes_off(fx); return; }
-            if (!is_bookkeeping(d1)) s->cc(s->synth, 0, d1, d2);
+            if (s->remap[d1] >= 0) s->cc(s->synth, 0, s->remap[d1], d2);
+            else if (!is_bookkeeping(d1)) s->cc(s->synth, 0, d1, d2);
             return;
         case 3:
             s->bend(s->synth, 0, (d1 | (d2 << 7)) - 8192);

@@ -538,6 +538,128 @@ static drive_state *drive_create(double sample_rate) {
 /* Registry                                                            */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* Jazz amp - what a clean archtop amp does to a neck pickup: the     */
+/* speaker rolls the top off, the cabinet adds low body and takes a   */
+/* little bite out of the upper mids, the amp squeezes the peaks, and */
+/* the box and the room give two short reflections. Mono, as an amp.  */
+/* ------------------------------------------------------------------ */
+
+#define AMP_BODY_HZ 180.0
+#define AMP_BITE_HZ 2500.0
+#define AMP_BITE_DB -3.0
+#define AMP_THRESHOLD 0.1f   /* -20 dBFS */
+#define AMP_RATIO 3.0f
+#define AMP_MAKEUP 1.0f      /* unity: the amp shapes the part, the fader sets its level */
+#define AMP_TAP_A_MS 28.0
+#define AMP_TAP_B_MS 47.0
+
+/* RBJ cookbook peaking EQ. */
+static biquad biquad_peak(double freq, double sample_rate, double q, double gain_db) {
+    const double a = pow(10.0, gain_db / 40.0);
+    const double w0 = 2.0 * TONEWIRE_PI * freq / sample_rate;
+    const double cw = cos(w0);
+    const double alpha = sin(w0) / (2.0 * q);
+    const double a0 = 1.0 + alpha / a;
+    biquad f;
+    f.b0 = (float)((1.0 + alpha * a) / a0);
+    f.b1 = (float)(-2.0 * cw / a0);
+    f.b2 = (float)((1.0 - alpha * a) / a0);
+    f.a1 = f.b1;
+    f.a2 = (float)((1.0 - alpha / a) / a0);
+    return f;
+}
+
+typedef struct {
+    double sample_rate;
+    biquad speaker, body, bite;
+    biquad_mem speaker_m, body_m, bite_m;
+    float env, attack, release;
+    float room;
+    float *line;
+    int length, pos, tap_a, tap_b;
+} amp_state;
+
+static void amp_tone(amp_state *a, float v) {
+    /* 0 dark (1.8 kHz) .. 1 open (6 kHz), even steps to the ear. */
+    const double cutoff = 1800.0 * pow(6000.0 / 1800.0, clampf(v, 0.0f, 1.0f));
+    a->speaker = biquad_lowpass(cutoff, a->sample_rate, 0.707);
+}
+
+static void amp_body(amp_state *a, float v) {
+    a->body = biquad_peak(AMP_BODY_HZ, a->sample_rate, 1.0, 6.0 * clampf(v, 0.0f, 1.0f));
+}
+
+static void amp_process(void *state, float *left, float *right, int frames) {
+    amp_state *a = (amp_state *)state;
+    for (int i = 0; i < frames; i++) {
+        float x = 0.5f * (left[i] + right[i]);
+        x = biquad_run(&a->speaker, &a->speaker_m, x);
+        x = biquad_run(&a->body, &a->body_m, x);
+        x = biquad_run(&a->bite, &a->bite_m, x);
+
+        const float level = fabsf(x);
+        a->env += (level > a->env ? a->attack : a->release) * (level - a->env);
+        float gain = AMP_MAKEUP;
+        if (a->env > AMP_THRESHOLD)
+            gain *= powf(AMP_THRESHOLD / a->env, 1.0f - 1.0f / AMP_RATIO);
+        x *= gain;
+
+        a->line[a->pos] = x;
+        int ia = a->pos - a->tap_a; if (ia < 0) ia += a->length;
+        int ib = a->pos - a->tap_b; if (ib < 0) ib += a->length;
+        const float out = x + a->room * (0.275f * a->line[ia] + 0.175f * a->line[ib]);
+        if (++a->pos >= a->length) a->pos = 0;
+
+        left[i] = out;
+        right[i] = out;
+    }
+}
+
+static void amp_set_param(void *state, int index, float value) {
+    amp_state *a = (amp_state *)state;
+    switch (index) {
+        case TONEWIRE_AMP_TONE: amp_tone(a, value); break;
+        case TONEWIRE_AMP_BODY: amp_body(a, value); break;
+        case TONEWIRE_AMP_ROOM: a->room = 2.0f * clampf(value, 0.0f, 1.0f); break;
+        default: break;
+    }
+}
+
+static void amp_reset(void *state) {
+    amp_state *a = (amp_state *)state;
+    a->speaker_m = (biquad_mem){0};
+    a->body_m = (biquad_mem){0};
+    a->bite_m = (biquad_mem){0};
+    a->env = 0.0f;
+    memset(a->line, 0, (size_t)a->length * sizeof(float));
+}
+
+static void amp_destroy(void *state) {
+    amp_state *a = (amp_state *)state;
+    if (!a) return;
+    free(a->line);
+    free(a);
+}
+
+static amp_state *amp_create(double sample_rate) {
+    amp_state *a = (amp_state *)calloc(1, sizeof(amp_state));
+    if (!a) return NULL;
+    a->sample_rate = sample_rate;
+    a->tap_a = (int)(AMP_TAP_A_MS * sample_rate / 1000.0);
+    a->tap_b = (int)(AMP_TAP_B_MS * sample_rate / 1000.0);
+    a->length = a->tap_b + 1;
+    a->line = (float *)calloc((size_t)a->length, sizeof(float));
+    if (!a->line) { free(a); return NULL; }
+    a->attack = 1.0f - expf(-1.0f / (float)(0.008 * sample_rate));
+    a->release = 1.0f - expf(-1.0f / (float)(0.120 * sample_rate));
+    a->bite = biquad_peak(AMP_BITE_HZ, sample_rate, 1.0, AMP_BITE_DB);
+    amp_tone(a, 0.48f);   /* about 3.2 kHz */
+    amp_body(a, 0.5f);    /* +3 dB */
+    a->room = 1.0f;
+    return a;
+}
+
 tonewire_effect *tonewire_effect_create(int type, double sample_rate) {
     if (sample_rate <= 0.0) return NULL;
 
@@ -574,6 +696,13 @@ tonewire_effect *tonewire_effect_create(int type, double sample_rate) {
             effect->reset = drive_reset;
             effect->destroy = drive_destroy;
             break;
+        case TONEWIRE_EFFECT_JAZZ_AMP:
+            effect->state = amp_create(sample_rate);
+            effect->process = amp_process;
+            effect->set_param = amp_set_param;
+            effect->reset = amp_reset;
+            effect->destroy = amp_destroy;
+            break;
         default:
             free(effect);
             return NULL;
@@ -592,6 +721,7 @@ int tonewire_effect_param_count(int type) {
         case TONEWIRE_EFFECT_DELAY: return 4;
         case TONEWIRE_EFFECT_GATE: return 2;
         case TONEWIRE_EFFECT_OVERDRIVE: return 3;
+        case TONEWIRE_EFFECT_JAZZ_AMP: return 3;
         default: return 0;
     }
 }

@@ -11,7 +11,9 @@ enum class BuiltInEffect(val code: Int, val paramCount: Int) {
     /** A noise gate: see [GateParam]. */
     GATE(3, 2),
     /** Gain into an oversampled asymmetric soft clipper, then a tone control: see [DriveParam]. */
-    OVERDRIVE(4, 3);
+    OVERDRIVE(4, 3),
+    /** A clean jazz amp and its cabinet, for a neck pickup: see [JazzAmpParam]. */
+    JAZZ_AMP(5, 3);
 
     companion object {
         fun of(code: Int): BuiltInEffect? = entries.firstOrNull { it.code == code }
@@ -74,3 +76,12 @@ class PedalLoadException(message: String) : Exception(message)
 
 /** A CLAP plugin found on this machine. [id] is what [LiveStream.setPedalPlugin] takes. */
 data class ClapPluginInfo(val id: String, val name: String, val vendor: String, val isInstrument: Boolean)
+
+object JazzAmpParam {
+    /** 0 dark (1.8 kHz) .. 1 open (6 kHz); 0.48 is about 3.2 kHz, the default. */
+    const val TONE = 0
+    /** 0 .. 1, 0 to +6 dB at 180 Hz; 0.5 by default. */
+    const val BODY = 1
+    /** 0 none .. 0.5 a small cabinet (default) .. 1 a live room. */
+    const val ROOM = 2
+}

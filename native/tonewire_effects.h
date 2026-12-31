@@ -26,6 +26,8 @@ enum {
     /* Guitar pedals: what goes in front of an amp. */
     TONEWIRE_EFFECT_GATE = 3,
     TONEWIRE_EFFECT_OVERDRIVE = 4,
+    /* A clean jazz amp and its cabinet: speaker rolloff, body, compression, a small box. */
+    TONEWIRE_EFFECT_JAZZ_AMP = 5,
     /* A hosted plugin, built by tonewire_clap.c rather than the registry below. It fills
      * in the same vtable, which is the whole reason inserts were shaped this way. */
     TONEWIRE_EFFECT_CLAP = 100,
@@ -59,7 +61,12 @@ enum {
     /* Overdrive */
     TONEWIRE_DRIVE_GAIN = 0,      /* 0 .. 1, 0 to 45 dB into the clipper */
     TONEWIRE_DRIVE_TONE = 1,      /* 0 dark .. 1 bright */
-    TONEWIRE_DRIVE_LEVEL = 2      /* 0 .. 1, -24 to +6 dB out */
+    TONEWIRE_DRIVE_LEVEL = 2,     /* 0 .. 1, -24 to +6 dB out */
+
+    /* Jazz amp */
+    TONEWIRE_AMP_TONE = 0,        /* 0 dark (1.8 kHz) .. 1 open (6 kHz); 0.48 is about 3.2 kHz */
+    TONEWIRE_AMP_BODY = 1,        /* 0 .. 1, 0 to +6 dB at 180 Hz */
+    TONEWIRE_AMP_ROOM = 2         /* 0 none .. 0.5 a small cabinet .. 1 a live room */
 };
 
 /* How many parameters an effect type has, so a caller can size a settings array. 0 for a

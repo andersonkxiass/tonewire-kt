@@ -77,6 +77,29 @@ class EffectsTest {
     }
 
     @Test
+    fun theJazzAmpKeepsTheBodyAndRollsOffTheTop() {
+        if (!available()) return
+        fun through(freq: Double, tone: Float): Double {
+            val x = sine(freq, 0.05f) // quiet: below the compressor, so only the filters speak
+            OfflineEffect.create(BuiltInEffect.JAZZ_AMP, rate).use { amp ->
+                amp.setParam(JazzAmpParam.TONE, tone)
+                amp.setParam(JazzAmpParam.ROOM, 0f)
+                amp.reset()
+                amp.run(x)
+            }
+            val from = x.size / 2
+            return magnitude(x, freq, from) / magnitude(sine(freq, 0.05f), freq, from)
+        }
+        val body = through(180.0, 0.48f)
+        val top = through(6000.0, 0.48f)
+        println("[amp] gain at 180 Hz $body, at 6 kHz $top")
+        // Both carry the amp's makeup gain, so the shape is read as top against body.
+        assertTrue(body > 1.3, "the body is lifted (was $body)")
+        assertTrue(top < body / 4, "the top sits more than 12 dB under the body (was ${top / body})")
+        assertTrue(through(6000.0, 1f) > top * 2, "the tone knob opens it up")
+    }
+
+    @Test
     fun driveAddsHarmonicsThatGrowWithGain() {
         if (!available()) return
         fun thirdHarmonicRatio(gain: Float): Double {
