@@ -28,6 +28,12 @@ enum {
     TONEWIRE_EFFECT_OVERDRIVE = 4,
     /* A clean jazz amp and its cabinet: speaker rolloff, body, compression, a small box. */
     TONEWIRE_EFFECT_JAZZ_AMP = 5,
+    /* Dynamics: a compressor, to round a pick's attack off and even a line out. */
+    TONEWIRE_EFFECT_COMPRESSOR = 6,
+    /* Frequencies: bass and treble shelves, a sweepable mid, a high cut. */
+    TONEWIRE_EFFECT_EQ = 7,
+    /* Modulation: a chorus, a short delay swept by a slow wave and mixed back in. */
+    TONEWIRE_EFFECT_CHORUS = 8,
     /* A hosted plugin, built by tonewire_clap.c rather than the registry below. It fills
      * in the same vtable, which is the whole reason inserts were shaped this way. */
     TONEWIRE_EFFECT_CLAP = 100,
@@ -66,7 +72,28 @@ enum {
     /* Jazz amp */
     TONEWIRE_AMP_TONE = 0,        /* 0 dark (1.8 kHz) .. 1 open (6 kHz); 0.48 is about 3.2 kHz */
     TONEWIRE_AMP_BODY = 1,        /* 0 .. 1, 0 to +6 dB at 180 Hz */
-    TONEWIRE_AMP_ROOM = 2         /* 0 none .. 0.5 a small cabinet .. 1 a live room */
+    TONEWIRE_AMP_ROOM = 2,        /* 0 none .. 0.5 a small cabinet .. 1 a live room */
+
+    /* Compressor */
+    TONEWIRE_COMP_THRESHOLD_DB = 0, /* -60 .. 0 */
+    TONEWIRE_COMP_RATIO = 1,        /* 1 .. 20 */
+    TONEWIRE_COMP_ATTACK_MS = 2,    /* 0.1 .. 100; under 2 ms it takes the pick's click */
+    TONEWIRE_COMP_RELEASE_MS = 3,   /* 10 .. 1000 */
+    TONEWIRE_COMP_MAKEUP_DB = 4,    /* 0 .. 24 */
+    TONEWIRE_COMP_SOFTEN = 5,       /* 0 .. 1: how far the onset of each note is taken down
+                                       (a fingertip's attack rather than a pick's) */
+
+    /* EQ */
+    TONEWIRE_EQ_BASS_DB = 0,      /* -15 .. 15, a shelf under 150 Hz */
+    TONEWIRE_EQ_MID_DB = 1,       /* -15 .. 15, a bell at MID_HZ */
+    TONEWIRE_EQ_MID_HZ = 2,       /* 150 .. 6000 */
+    TONEWIRE_EQ_TREBLE_DB = 3,    /* -15 .. 15, a shelf over 3 kHz */
+    TONEWIRE_EQ_CUT_HZ = 4,       /* 500 .. 20000, a high cut */
+
+    /* Chorus */
+    TONEWIRE_CHORUS_RATE_HZ = 0,  /* 0.05 .. 5 */
+    TONEWIRE_CHORUS_DEPTH_MS = 1, /* 0 .. 10 */
+    TONEWIRE_CHORUS_MIX = 2       /* 0 dry .. 1 even */
 };
 
 /* How many parameters an effect type has, so a caller can size a settings array. 0 for a

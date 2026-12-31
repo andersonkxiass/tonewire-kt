@@ -660,6 +660,265 @@ static amp_state *amp_create(double sample_rate) {
     return a;
 }
 
+/* ------------------------------------------------------------------ */
+/* Compressor - stereo-linked, peak-sensing, soft at the knee.        */
+/* ------------------------------------------------------------------ */
+
+#define COMP_LOOKAHEAD_MS 1.5
+typedef struct {
+    double sample_rate;
+    float threshold, ratio, makeup, attack, release, env;
+    /* The transient shaper: a fast and a slow follower; where the fast one runs ahead
+     * the note is starting, and that is what is turned down. The audio is delayed by the
+     * look-ahead so the gain is already down when the onset arrives. */
+    float soften, fast, slow, fast_coef, slow_coef, shaped;
+    float *line[2];
+    int length, pos;
+} comp_state;
+
+static void comp_process(void *state, float *left, float *right, int frames) {
+    comp_state *c = (comp_state *)state;
+    const float slope = 1.0f - 1.0f / c->ratio;
+    for (int i = 0; i < frames; i++) {
+        const float level = fmaxf(fabsf(left[i]), fabsf(right[i]));
+        c->env += (level > c->env ? c->attack : c->release) * (level - c->env);
+        float gain = c->makeup;
+        if (c->env > c->threshold) gain *= powf(c->threshold / c->env, slope);
+        if (c->soften > 0.0f) {
+            c->fast += c->fast_coef * (level - c->fast);
+            c->slow += (level > c->slow ? c->slow_coef : c->fast_coef) * (level - c->slow);
+            float onset = 1.0f;
+            if (c->fast > c->slow && c->fast > 1e-6f) onset = powf(c->slow / c->fast, c->soften);
+            /* Held down a little after the onset, let back up smoothly. */
+            c->shaped = onset < c->shaped ? onset : c->shaped + c->slow_coef * (onset - c->shaped);
+            gain *= c->shaped;
+        }
+        float l = left[i], r = right[i];
+        if (c->length > 0) {
+            c->line[0][c->pos] = l; c->line[1][c->pos] = r;
+            int at = c->pos + 1; if (at >= c->length) at = 0;
+            l = c->line[0][at]; r = c->line[1][at];
+            c->pos = at;
+        }
+        left[i] = l * gain;
+        right[i] = r * gain;
+    }
+}
+
+static void comp_set_param(void *state, int index, float value) {
+    comp_state *c = (comp_state *)state;
+    switch (index) {
+        case TONEWIRE_COMP_THRESHOLD_DB: c->threshold = powf(10.0f, clampf(value, -60.0f, 0.0f) / 20.0f); break;
+        case TONEWIRE_COMP_RATIO: c->ratio = clampf(value, 1.0f, 20.0f); break;
+        case TONEWIRE_COMP_ATTACK_MS: c->attack = time_coef(clampf(value, 0.1f, 100.0f), c->sample_rate); break;
+        case TONEWIRE_COMP_RELEASE_MS: c->release = time_coef(clampf(value, 10.0f, 1000.0f), c->sample_rate); break;
+        case TONEWIRE_COMP_MAKEUP_DB: c->makeup = powf(10.0f, clampf(value, 0.0f, 24.0f) / 20.0f); break;
+        case TONEWIRE_COMP_SOFTEN: c->soften = clampf(value, 0.0f, 1.0f); break;
+        default: break;
+    }
+}
+
+static void comp_reset(void *state) {
+    comp_state *c = (comp_state *)state;
+    c->env = c->fast = c->slow = 0.0f;
+    c->shaped = 1.0f;
+    memset(c->line[0], 0, (size_t)c->length * sizeof(float));
+    memset(c->line[1], 0, (size_t)c->length * sizeof(float));
+}
+
+static void comp_destroy(void *state) {
+    comp_state *c = (comp_state *)state;
+    if (!c) return;
+    free(c->line[0]);
+    free(c->line[1]);
+    free(c);
+}
+
+static comp_state *comp_create(double sample_rate) {
+    comp_state *c = (comp_state *)calloc(1, sizeof(comp_state));
+    if (!c) return NULL;
+    c->sample_rate = sample_rate;
+    c->length = (int)(COMP_LOOKAHEAD_MS * sample_rate / 1000.0) + 1;
+    c->line[0] = (float *)calloc((size_t)c->length, sizeof(float));
+    c->line[1] = (float *)calloc((size_t)c->length, sizeof(float));
+    if (!c->line[0] || !c->line[1]) { comp_destroy(c); return NULL; }
+    c->fast_coef = time_coef(0.3, sample_rate);
+    c->slow_coef = time_coef(25.0, sample_rate);
+    c->shaped = 1.0f;
+    comp_set_param(c, TONEWIRE_COMP_THRESHOLD_DB, -24.0f);
+    comp_set_param(c, TONEWIRE_COMP_RATIO, 4.0f);
+    comp_set_param(c, TONEWIRE_COMP_ATTACK_MS, 1.0f);
+    comp_set_param(c, TONEWIRE_COMP_RELEASE_MS, 150.0f);
+    comp_set_param(c, TONEWIRE_COMP_MAKEUP_DB, 0.0f);
+    return c;
+}
+
+/* ------------------------------------------------------------------ */
+/* EQ - two shelves, a bell, a high cut. Stereo.                      */
+/* ------------------------------------------------------------------ */
+
+/* RBJ cookbook shelves, slope 1. */
+static biquad biquad_shelf(double freq, double sample_rate, double gain_db, int high) {
+    const double a = pow(10.0, gain_db / 40.0);
+    const double w0 = 2.0 * TONEWIRE_PI * freq / sample_rate;
+    const double cw = cos(w0), sw = sin(w0);
+    const double alpha = sw / 2.0 * sqrt(2.0);
+    const double sa = 2.0 * sqrt(a) * alpha;
+    double b0, b1, b2, a0, a1, a2;
+    if (high) {
+        b0 = a * ((a + 1) + (a - 1) * cw + sa);
+        b1 = -2 * a * ((a - 1) + (a + 1) * cw);
+        b2 = a * ((a + 1) + (a - 1) * cw - sa);
+        a0 = (a + 1) - (a - 1) * cw + sa;
+        a1 = 2 * ((a - 1) - (a + 1) * cw);
+        a2 = (a + 1) - (a - 1) * cw - sa;
+    } else {
+        b0 = a * ((a + 1) - (a - 1) * cw + sa);
+        b1 = 2 * a * ((a - 1) - (a + 1) * cw);
+        b2 = a * ((a + 1) - (a - 1) * cw - sa);
+        a0 = (a + 1) + (a - 1) * cw + sa;
+        a1 = -2 * ((a - 1) + (a + 1) * cw);
+        a2 = (a + 1) + (a - 1) * cw - sa;
+    }
+    biquad f;
+    f.b0 = (float)(b0 / a0); f.b1 = (float)(b1 / a0); f.b2 = (float)(b2 / a0);
+    f.a1 = (float)(a1 / a0); f.a2 = (float)(a2 / a0);
+    return f;
+}
+
+#define EQ_BANDS 4
+typedef struct {
+    double sample_rate;
+    float bass_db, mid_db, mid_hz, treble_db, cut_hz;
+    biquad band[EQ_BANDS];
+    biquad_mem mem[2][EQ_BANDS];
+} eq_state;
+
+static void eq_design(eq_state *e) {
+    e->band[0] = biquad_shelf(150.0, e->sample_rate, e->bass_db, 0);
+    e->band[1] = biquad_peak(e->mid_hz, e->sample_rate, 0.9, e->mid_db);
+    e->band[2] = biquad_shelf(3000.0, e->sample_rate, e->treble_db, 1);
+    e->band[3] = biquad_lowpass(fmin(e->cut_hz, 0.45 * e->sample_rate), e->sample_rate, 0.707);
+}
+
+static void eq_process(void *state, float *left, float *right, int frames) {
+    eq_state *e = (eq_state *)state;
+    for (int i = 0; i < frames; i++) {
+        float l = left[i], r = right[i];
+        for (int b = 0; b < EQ_BANDS; b++) {
+            l = biquad_run(&e->band[b], &e->mem[0][b], l);
+            r = biquad_run(&e->band[b], &e->mem[1][b], r);
+        }
+        left[i] = l;
+        right[i] = r;
+    }
+}
+
+static void eq_set_param(void *state, int index, float value) {
+    eq_state *e = (eq_state *)state;
+    switch (index) {
+        case TONEWIRE_EQ_BASS_DB: e->bass_db = clampf(value, -15.0f, 15.0f); break;
+        case TONEWIRE_EQ_MID_DB: e->mid_db = clampf(value, -15.0f, 15.0f); break;
+        case TONEWIRE_EQ_MID_HZ: e->mid_hz = clampf(value, 150.0f, 6000.0f); break;
+        case TONEWIRE_EQ_TREBLE_DB: e->treble_db = clampf(value, -15.0f, 15.0f); break;
+        case TONEWIRE_EQ_CUT_HZ: e->cut_hz = clampf(value, 500.0f, 20000.0f); break;
+        default: return;
+    }
+    eq_design(e);
+}
+
+static void eq_reset(void *state) { memset(((eq_state *)state)->mem, 0, sizeof(((eq_state *)state)->mem)); }
+static void eq_destroy(void *state) { free(state); }
+
+static eq_state *eq_create(double sample_rate) {
+    eq_state *e = (eq_state *)calloc(1, sizeof(eq_state));
+    if (!e) return NULL;
+    e->sample_rate = sample_rate;
+    e->mid_hz = 800.0f;
+    e->cut_hz = 20000.0f;
+    eq_design(e);
+    return e;
+}
+
+/* ------------------------------------------------------------------ */
+/* Chorus - one swept delay a side, a quarter cycle apart, mixed in.  */
+/* ------------------------------------------------------------------ */
+
+#define CHORUS_BASE_MS 12.0
+typedef struct {
+    double sample_rate;
+    float rate, depth, mix, phase;
+    float *line[2];
+    int length, pos;
+} chorus_state;
+
+static float chorus_tap(const float *line, int length, int pos, float delay) {
+    float at = (float)pos - delay;
+    while (at < 0) at += (float)length;
+    const int i = (int)at;
+    const float frac = at - (float)i;
+    const float a = line[i % length], b = line[(i + 1) % length];
+    return a + frac * (b - a);
+}
+
+static void chorus_process(void *state, float *left, float *right, int frames) {
+    chorus_state *c = (chorus_state *)state;
+    const float base = (float)(CHORUS_BASE_MS * c->sample_rate / 1000.0);
+    const float swing = (float)(c->depth * c->sample_rate / 1000.0) * 0.5f;
+    const float step = (float)(2.0 * TONEWIRE_PI * c->rate / c->sample_rate);
+    for (int i = 0; i < frames; i++) {
+        c->line[0][c->pos] = left[i];
+        c->line[1][c->pos] = right[i];
+        const float dl = base + swing * (1.0f + sinf(c->phase));
+        const float dr = base + swing * (1.0f + cosf(c->phase));
+        const float wl = chorus_tap(c->line[0], c->length, c->pos, dl);
+        const float wr = chorus_tap(c->line[1], c->length, c->pos, dr);
+        left[i] = left[i] * (1.0f - 0.5f * c->mix) + wl * 0.5f * c->mix;
+        right[i] = right[i] * (1.0f - 0.5f * c->mix) + wr * 0.5f * c->mix;
+        if (++c->pos >= c->length) c->pos = 0;
+        c->phase += step;
+        if (c->phase > 2.0f * (float)TONEWIRE_PI) c->phase -= 2.0f * (float)TONEWIRE_PI;
+    }
+}
+
+static void chorus_set_param(void *state, int index, float value) {
+    chorus_state *c = (chorus_state *)state;
+    switch (index) {
+        case TONEWIRE_CHORUS_RATE_HZ: c->rate = clampf(value, 0.05f, 5.0f); break;
+        case TONEWIRE_CHORUS_DEPTH_MS: c->depth = clampf(value, 0.0f, 10.0f); break;
+        case TONEWIRE_CHORUS_MIX: c->mix = clampf(value, 0.0f, 1.0f); break;
+        default: break;
+    }
+}
+
+static void chorus_reset(void *state) {
+    chorus_state *c = (chorus_state *)state;
+    memset(c->line[0], 0, (size_t)c->length * sizeof(float));
+    memset(c->line[1], 0, (size_t)c->length * sizeof(float));
+}
+
+static void chorus_destroy(void *state) {
+    chorus_state *c = (chorus_state *)state;
+    if (!c) return;
+    free(c->line[0]);
+    free(c->line[1]);
+    free(c);
+}
+
+static chorus_state *chorus_create(double sample_rate) {
+    chorus_state *c = (chorus_state *)calloc(1, sizeof(chorus_state));
+    if (!c) return NULL;
+    c->sample_rate = sample_rate;
+    c->length = (int)((CHORUS_BASE_MS + 12.0) * sample_rate / 1000.0) + 4;
+    c->line[0] = (float *)calloc((size_t)c->length, sizeof(float));
+    c->line[1] = (float *)calloc((size_t)c->length, sizeof(float));
+    if (!c->line[0] || !c->line[1]) { chorus_destroy(c); return NULL; }
+    c->rate = 0.6f;
+    c->depth = 3.0f;
+    c->mix = 0.5f;
+    return c;
+}
+
 tonewire_effect *tonewire_effect_create(int type, double sample_rate) {
     if (sample_rate <= 0.0) return NULL;
 
@@ -703,6 +962,27 @@ tonewire_effect *tonewire_effect_create(int type, double sample_rate) {
             effect->reset = amp_reset;
             effect->destroy = amp_destroy;
             break;
+        case TONEWIRE_EFFECT_COMPRESSOR:
+            effect->state = comp_create(sample_rate);
+            effect->process = comp_process;
+            effect->set_param = comp_set_param;
+            effect->reset = comp_reset;
+            effect->destroy = comp_destroy;
+            break;
+        case TONEWIRE_EFFECT_EQ:
+            effect->state = eq_create(sample_rate);
+            effect->process = eq_process;
+            effect->set_param = eq_set_param;
+            effect->reset = eq_reset;
+            effect->destroy = eq_destroy;
+            break;
+        case TONEWIRE_EFFECT_CHORUS:
+            effect->state = chorus_create(sample_rate);
+            effect->process = chorus_process;
+            effect->set_param = chorus_set_param;
+            effect->reset = chorus_reset;
+            effect->destroy = chorus_destroy;
+            break;
         default:
             free(effect);
             return NULL;
@@ -722,6 +1002,9 @@ int tonewire_effect_param_count(int type) {
         case TONEWIRE_EFFECT_GATE: return 2;
         case TONEWIRE_EFFECT_OVERDRIVE: return 3;
         case TONEWIRE_EFFECT_JAZZ_AMP: return 3;
+        case TONEWIRE_EFFECT_COMPRESSOR: return 6;
+        case TONEWIRE_EFFECT_EQ: return 5;
+        case TONEWIRE_EFFECT_CHORUS: return 3;
         default: return 0;
     }
 }
