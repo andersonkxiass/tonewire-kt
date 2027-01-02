@@ -79,6 +79,9 @@ expect class PlaybackEngine : AutoCloseable {
 
     /** Puts a built-in effect in [slot] of [strip] (or [MASTER]), or clears it with null. */
     fun setInsert(strip: Int, slot: Int, effect: BuiltInEffect?): Boolean
+
+    /** Puts a whole [chain] in [slot]; its knobs are [setInsertParam] at [EffectChain.param]. */
+    fun setInsert(strip: Int, slot: Int, chain: EffectChain): Boolean
     fun setInsertParam(strip: Int, slot: Int, param: Int, value: Float): Boolean
 
     /**

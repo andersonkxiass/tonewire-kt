@@ -16,10 +16,16 @@ enum class BuiltInEffect(val code: Int, val paramCount: Int) {
     JAZZ_AMP(5, 3),
     /** Dynamics: rounds a pick's attack off, evens a line out. See [CompressorParam]. */
     COMPRESSOR(6, 6),
-    /** Frequencies: bass and treble shelves, a sweepable mid, a high cut. See [EqParam]. */
-    EQ(7, 5),
+    /** Frequencies: bass and treble shelves, a sweepable mid, a high and a low cut. See [EqParam]. */
+    EQ(7, 7),
     /** Modulation: a swept short delay mixed back in. See [ChorusParam]. */
-    CHORUS(8, 3);
+    CHORUS(8, 3),
+    /** Sibilance: turns the top down only while it stands out of the rest. See [DeEsserParam]. */
+    DE_ESSER(9, 3),
+    /** Stereo width, which it can also make out of a mono signal. See [WidthParam]. */
+    WIDTH(10, 2),
+    /** A peak limiter, for the end of a chain. See [LimiterParam]. */
+    LIMITER(11, 3);
 
     companion object {
         fun of(code: Int): BuiltInEffect? = entries.firstOrNull { it.code == code }
@@ -114,10 +120,14 @@ object EqParam {
     const val MID_DB = 1
     /** 150 .. 6000 Hz. */
     const val MID_HZ = 2
-    /** -15 .. 15 dB, a shelf over 3 kHz. */
+    /** -15 .. 15 dB, a shelf over [TREBLE_HZ]. */
     const val TREBLE_DB = 3
     /** 500 .. 20000 Hz, a high cut. */
     const val CUT_HZ = 4
+    /** 20 .. 1000 Hz, a low cut; under 20 it is off, the default. */
+    const val LOW_CUT_HZ = 5
+    /** 1000 .. 16000 Hz, where the treble shelf sits; 3000 by default. */
+    const val TREBLE_HZ = 6
 }
 
 object ChorusParam {
@@ -127,4 +137,32 @@ object ChorusParam {
     const val DEPTH_MS = 1
     /** 0 dry .. 1 even. */
     const val MIX = 2
+}
+
+object DeEsserParam {
+    /** 2000 .. 12000 Hz, where the sibilance starts; 5000 by default. */
+    const val FREQ_HZ = 0
+    /**
+     * -40 .. 0 dB, -12 by default: how loud the top may be, relative to the whole signal,
+     * before it is turned down. Relative, so a quiet take and a loud one are treated alike.
+     */
+    const val THRESHOLD_DB = 1
+    /** 0 .. 24 dB, the most it is turned down; 8 by default. */
+    const val RANGE_DB = 2
+}
+
+object WidthParam {
+    /** 0 mono .. 1 as it came (default) .. 2 wide. Does nothing to a mono signal. */
+    const val WIDTH = 0
+    /** 0 (default) .. 1: sides made from the middle, which cancel when summed to mono. */
+    const val SPREAD = 1
+}
+
+object LimiterParam {
+    /** -24 .. 24 dB into the limiter; 0 by default. */
+    const val GAIN_DB = 0
+    /** -24 .. 0 dBFS: what no sample passes; -1 by default. */
+    const val CEILING_DB = 1
+    /** 10 .. 1000 ms; 100 by default. */
+    const val RELEASE_MS = 2
 }

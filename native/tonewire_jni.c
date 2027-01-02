@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 /*
- * JNI for Android: the engine and the FluidLite source, as io.github.andersonkxiass.
+ * JNI for Android: the engine, the effects and the FluidLite source, as io.github.andersonkxiass.
  * tonewire.TonewireJni sees them. Handles cross as jlong. Every call is control-side;
  * nothing here runs on the audio thread.
  */
 
+#include "tonewire_chain.h"
 #include "tonewire_engine.h"
 #include "tonewire_synth_fluidlite.h"
 
@@ -60,6 +61,89 @@ JNIEXPORT jint JNICALL FN(fluidliteActiveVoices)(JNIEnv *env, jobject thiz, jlon
 JNIEXPORT jint JNICALL FN(fluidliteDropped)(JNIEnv *env, jobject thiz, jlong synth) {
     (void)env; (void)thiz;
     return tonewire_fluidlite_dropped(PTR(synth));
+}
+
+/* ---- effects, over buffers ------------------------------------------------ */
+
+/* A chain's description, pinned while it is read. */
+typedef struct {
+    jintArray types, indices;
+    jfloatArray values;
+    jint *t, *i;
+    jfloat *v;
+    jsize count, params;
+} chain_args;
+
+static int chain_args_get(JNIEnv *env, chain_args *a) {
+    a->count = (*env)->GetArrayLength(env, a->types);
+    a->params = (*env)->GetArrayLength(env, a->indices);
+    if ((*env)->GetArrayLength(env, a->values) < a->params) a->params = (*env)->GetArrayLength(env, a->values);
+    a->t = (*env)->GetIntArrayElements(env, a->types, NULL);
+    a->i = a->t ? (*env)->GetIntArrayElements(env, a->indices, NULL) : NULL;
+    a->v = a->i ? (*env)->GetFloatArrayElements(env, a->values, NULL) : NULL;
+    return a->v != NULL;
+}
+
+static void chain_args_release(JNIEnv *env, chain_args *a) {
+    if (a->v) (*env)->ReleaseFloatArrayElements(env, a->values, a->v, JNI_ABORT);
+    if (a->i) (*env)->ReleaseIntArrayElements(env, a->indices, a->i, JNI_ABORT);
+    if (a->t) (*env)->ReleaseIntArrayElements(env, a->types, a->t, JNI_ABORT);
+}
+
+JNIEXPORT jlong JNICALL FN(effectCreate)(JNIEnv *env, jobject thiz, jint type, jdouble rate) {
+    (void)env; (void)thiz;
+    return (jlong)(intptr_t)tonewire_effect_create(type, rate);
+}
+
+JNIEXPORT jlong JNICALL FN(effectCreateChain)(JNIEnv *env, jobject thiz, jintArray types, jintArray indices,
+                                              jfloatArray values, jdouble rate) {
+    (void)thiz;
+    chain_args a = {.types = types, .indices = indices, .values = values};
+    tonewire_effect *effect = NULL;
+    if (chain_args_get(env, &a)) {
+        effect = tonewire_chain_create((const int *)a.t, a.count, (const int *)a.i, a.v, a.params, rate);
+    }
+    chain_args_release(env, &a);
+    return (jlong)(intptr_t)effect;
+}
+
+JNIEXPORT void JNICALL FN(effectDestroy)(JNIEnv *env, jobject thiz, jlong effect) {
+    (void)env; (void)thiz;
+    tonewire_effect_destroy(PTR(effect));
+}
+
+JNIEXPORT void JNICALL FN(effectSetParam)(JNIEnv *env, jobject thiz, jlong effect, jint param, jfloat value) {
+    (void)env; (void)thiz;
+    tonewire_effect_set_param(PTR(effect), param, value);
+}
+
+/* Copied through the stack a piece at a time: a whole song may come in one array, and
+ * pinning or duplicating that would stall the collector or double the memory. */
+#define PROCESS_BLOCK 1024
+
+JNIEXPORT void JNICALL FN(effectProcess)(JNIEnv *env, jobject thiz, jlong effect, jfloatArray left,
+                                         jfloatArray right, jint frames) {
+    (void)thiz;
+    float l[PROCESS_BLOCK], r[PROCESS_BLOCK];
+    for (jint done = 0; done < frames; done += PROCESS_BLOCK) {
+        const jint n = frames - done < PROCESS_BLOCK ? frames - done : PROCESS_BLOCK;
+        (*env)->GetFloatArrayRegion(env, left, done, n, l);
+        (*env)->GetFloatArrayRegion(env, right, done, n, r);
+        if ((*env)->ExceptionCheck(env)) return;
+        tonewire_effect_process(PTR(effect), l, r, n);
+        (*env)->SetFloatArrayRegion(env, left, done, n, l);
+        (*env)->SetFloatArrayRegion(env, right, done, n, r);
+    }
+}
+
+JNIEXPORT void JNICALL FN(effectReset)(JNIEnv *env, jobject thiz, jlong effect) {
+    (void)env; (void)thiz;
+    tonewire_effect_reset(PTR(effect));
+}
+
+JNIEXPORT jint JNICALL FN(effectLatency)(JNIEnv *env, jobject thiz, jlong effect) {
+    (void)env; (void)thiz;
+    return tonewire_effect_latency(PTR(effect));
 }
 
 /* ---- engine ------------------------------------------------------------- */
@@ -199,6 +283,19 @@ JNIEXPORT jint JNICALL FN(engineXruns)(JNIEnv *env, jobject thiz, jlong e) {
 JNIEXPORT jint JNICALL FN(engineSetInsert)(JNIEnv *env, jobject thiz, jlong e, jint chain, jint slot, jint type) {
     (void)env; (void)thiz;
     return tonewire_engine_set_insert(PTR(e), chain, slot, type);
+}
+
+JNIEXPORT jint JNICALL FN(engineSetInsertChain)(JNIEnv *env, jobject thiz, jlong e, jint chain, jint slot,
+                                                jintArray types, jintArray indices, jfloatArray values) {
+    (void)thiz;
+    chain_args a = {.types = types, .indices = indices, .values = values};
+    int result = -1;
+    if (chain_args_get(env, &a)) {
+        result = tonewire_engine_set_insert_chain(PTR(e), chain, slot, (const int *)a.t, a.count,
+                                                  (const int *)a.i, a.v, a.params);
+    }
+    chain_args_release(env, &a);
+    return result;
 }
 
 JNIEXPORT jint JNICALL FN(engineSetInsertParam)(JNIEnv *env, jobject thiz, jlong e, jint chain, jint slot,

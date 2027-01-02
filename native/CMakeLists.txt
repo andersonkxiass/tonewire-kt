@@ -27,6 +27,7 @@ FetchContent_MakeAvailable(fluidlite)
 add_library(tonewire SHARED
     tonewire_audio.c
     tonewire_effects.c
+    tonewire_chain.c
     tonewire_limiter.c
     tonewire_plugins_none.c
     tonewire_synth_fluidsynth.c

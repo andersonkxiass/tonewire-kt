@@ -35,8 +35,9 @@ class MidiEventTest {
 
     @Test
     fun theEffectCodesMatchTheCEnum() {
-        // tonewire_effects.h: REVERB=1, DELAY=2, GATE=3, OVERDRIVE=4, JAZZ_AMP=5, COMPRESSOR=6, EQ=7, CHORUS=8.
-        assertEquals(listOf(1, 2, 3, 4, 5, 6, 7, 8), BuiltInEffect.entries.map { it.code })
+        // tonewire_effects.h: REVERB=1, DELAY=2, GATE=3, OVERDRIVE=4, JAZZ_AMP=5, COMPRESSOR=6, EQ=7, CHORUS=8,
+        // DEESSER=9, WIDTH=10, LIMITER=11.
+        assertEquals((1..11).toList(), BuiltInEffect.entries.map { it.code })
         assertEquals(BuiltInEffect.OVERDRIVE, BuiltInEffect.of(4))
         assertEquals(null, BuiltInEffect.of(100))
     }

@@ -34,7 +34,7 @@ LINK_FLAGS := -dynamiclib -arch $(ARCH) $(MIN_MACOS) -install_name @loader_path/
 
 # The engine is portable (tonewire_audio.c and what it pulls through its three seams); the
 # rest is the desktop's: miniaudio for output, CLAP/VST3 hosting, and live input.
-C_SOURCES := tonewire_audio.c tonewire_effects.c tonewire_limiter.c tonewire_synth_fluidsynth.c \
+C_SOURCES := tonewire_audio.c tonewire_effects.c tonewire_chain.c tonewire_limiter.c tonewire_synth_fluidsynth.c \
 	tonewire_device_miniaudio.c tonewire_plugins.c \
 	tonewire_clap.c tonewire_bridge.c tonewire_live.c tonewire_sfizz.c
 OBJC_SOURCES := tonewire_platform_window.m tonewire_live_permission.m

@@ -32,14 +32,16 @@ control path - open, set a gain, read a meter - through JNA.
 - An output device (miniaudio), a sample-accurate event queue into a SoundFont synth,
   strips with gain, pan, mute, solo, inserts and meters; offline stem rendering.
 - The engine itself is portable C; see [Portable core](#portable-core).
-- Built-in insert effects (reverb, echo) and CLAP and VST3 plugins, hosted in a child
+- Built-in insert effects (reverb, echo, gate, EQ, compressor, de-esser, stereo width,
+  limiter and more), alone or several as one [chain](#effect-chains), and CLAP and VST3 plugins, hosted in a child
   process (`tonewire-plugin-host`) so a crashing plugin mutes its channel instead of
   taking the app down.
 - The synth is the caller's: the engine takes a FluidSynth handle and its functions at
   runtime, and neither links nor ships FluidSynth.
 
-**Offline** (Kotlin `NamModel`, `OfflineEffect`): runs a `.nam` model or a built-in effect
-over a buffer, for tests and tools.
+**Offline** (Kotlin `NamModel`, `OfflineEffect`): runs a `.nam` model, a built-in effect or
+a chain of them over a buffer, to export a recording and for tests and tools.
+`OfflineEffect` is on Android too.
 
 ## Pedals
 
@@ -54,6 +56,35 @@ stream.setPedalParam(2, params.first().id, 0.7f)
 ```
 
 A CLAP pedal runs in the app's process: a plugin that crashes takes the app with it.
+
+## Effect chains
+
+An `EffectChain` is several built-in effects run in order as one. The same chain goes in an
+engine insert to be heard and in an `OfflineEffect` to be exported; it is the same C in
+both, so the two are the same samples.
+
+```kotlin
+val chain = EffectChain(
+    EffectStep(BuiltInEffect.EQ, mapOf(EqParam.LOW_CUT_HZ to 90f, EqParam.TREBLE_DB to 3f)),
+    EffectStep(BuiltInEffect.COMPRESSOR, mapOf(CompressorParam.THRESHOLD_DB to -24f)),
+    EffectStep(BuiltInEffect.DE_ESSER),
+    EffectStep(BuiltInEffect.LIMITER),
+)
+
+// Heard: one insert slot, its knobs turned while it plays.
+engine.setInsert(strip = 0, slot = 0, chain)
+engine.setInsertParam(0, 0, EffectChain.param(step = 1, CompressorParam.RATIO), 6f)
+engine.setInsertParam(0, 0, EffectChain.bypass(step = 2), 1f)
+engine.setInsertParam(0, 0, EffectChain.MIX, 0.8f)      // against the unprocessed signal
+
+// Exported: in place, in blocks of any size.
+OfflineEffect.create(chain, sampleRate = 48_000.0).use { fx ->
+    fx.process(left, right)                              // the output is fx.latencyFrames late
+}
+```
+
+Bypassing a step and mixing in the dry signal stay lined up with the compressor's
+look-ahead. To add, remove or reorder effects, set a new chain.
 
 ## Writing plugins
 
@@ -101,7 +132,7 @@ It is a Kotlin Multiplatform library with two targets:
 | Target | Binding | Synth | Output | Extras |
 |---|---|---|---|---|
 | JVM (macOS) | JNA over the prebuilt `libtonewire.dylib` | FluidSynth, the app's own (`FluidSynthRef`) | miniaudio (CoreAudio) | live input, NAM, CLAP/VST3 plugins, offline stems |
-| Android | JNI over `libtonewire.so`, built from `native/CMakeLists.txt` | FluidLite, built in (`FluidLiteSynth`) | Oboe | - |
+| Android | JNI over `libtonewire.so`, built from `native/CMakeLists.txt` | FluidLite, built in (`FluidLiteSynth`) | Oboe | offline effects and chains |
 
 `PlaybackEngine` is the same class on both (an `expect class` in `commonMain`); only making
 one differs, because the synth does:

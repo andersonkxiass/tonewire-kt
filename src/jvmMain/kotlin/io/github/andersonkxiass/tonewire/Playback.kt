@@ -158,6 +158,18 @@ actual class PlaybackEngine private constructor(
     actual fun setInsert(strip: Int, slot: Int, effect: BuiltInEffect?): Boolean =
         lib.tonewire_engine_set_insert(engine, strip, slot, effect?.code ?: 0) == 0
 
+    /** Puts a whole [chain] in [slot]; its knobs are [setInsertParam] at [EffectChain.param]. */
+    actual fun setInsert(strip: Int, slot: Int, chain: EffectChain): Boolean {
+        val types = chain.types
+        val settings = chain.settings
+        return lib.tonewire_engine_set_insert_chain(
+            engine, strip, slot, types, types.size,
+            IntArray(settings.size) { settings[it].first },
+            FloatArray(settings.size) { settings[it].second },
+            settings.size,
+        ) == 0
+    }
+
     /**
      * Puts a CLAP or VST3 plugin in a slot, by the id [ClapPlugins] or [Vst3Plugins]
      * reported. False if it could not be loaded. Loading is slow and may block: not from
@@ -497,6 +509,10 @@ internal interface TonewirePlaybackLib : Library {
     fun tonewire_engine_bus_strip(engine: Pointer, channel: Int, bus: Int): Int
     fun tonewire_engine_set_plugin_host(path: String)
     fun tonewire_engine_set_insert(engine: Pointer, chain: Int, slot: Int, type: Int): Int
+    fun tonewire_engine_set_insert_chain(
+        engine: Pointer, chain: Int, slot: Int, types: IntArray, count: Int,
+        paramIndices: IntArray, paramValues: FloatArray, paramCount: Int,
+    ): Int
     fun tonewire_engine_set_insert_plugin(engine: Pointer, chain: Int, slot: Int, pluginId: String): Int
     fun tonewire_engine_set_insert_param(engine: Pointer, chain: Int, slot: Int, param: Int, value: Float): Int
     fun tonewire_engine_set_instrument(engine: Pointer, chain: Int, pluginId: String?): Int

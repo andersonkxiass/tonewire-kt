@@ -71,6 +71,15 @@ actual class PlaybackEngine private constructor(
     actual fun setInsert(strip: Int, slot: Int, effect: BuiltInEffect?): Boolean =
         TonewireJni.engineSetInsert(engine, strip, slot, effect?.code ?: 0) == 0
 
+    actual fun setInsert(strip: Int, slot: Int, chain: EffectChain): Boolean {
+        val settings = chain.settings
+        return TonewireJni.engineSetInsertChain(
+            engine, strip, slot, chain.types,
+            IntArray(settings.size) { settings[it].first },
+            FloatArray(settings.size) { settings[it].second },
+        ) == 0
+    }
+
     actual fun setInsertParam(strip: Int, slot: Int, param: Int, value: Float): Boolean =
         TonewireJni.engineSetInsertParam(engine, strip, slot, param, value) == 0
 

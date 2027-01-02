@@ -33,6 +33,7 @@ int tonewire_engine_bus_strip(void *handle, int channel, int bus);
 int tonewire_engine_bus_count(void *handle, int channel);
 void tonewire_engine_set_plugin_host(const char *path);
 int tonewire_engine_set_insert(void *handle, int chain, int slot, int type);
+int tonewire_engine_set_insert_chain(void *handle, int chain, int slot, const int *types, int count, const int *param_indices, const float *param_values, int param_count);
 int tonewire_engine_set_insert_plugin(void *handle, int chain, int slot, const char *plugin_id);
 int tonewire_engine_set_insert_param(void *handle, int chain, int slot, int param, float value);
 int tonewire_engine_set_instrument(void *handle, int chain, const char *plugin_id);

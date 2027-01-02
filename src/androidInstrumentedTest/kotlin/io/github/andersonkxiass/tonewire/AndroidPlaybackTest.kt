@@ -139,4 +139,22 @@ class AndroidPlaybackTest {
         assertTrue(engine.setInsert(0, 0, null))
         engine.send(MidiEvent.allNotesOff(0))
     }
+
+    @Test
+    fun aChainGoesInAnInsertAndItsKnobsWork() {
+        val chain = EffectChain(EffectStep(BuiltInEffect.EQ), EffectStep(BuiltInEffect.LIMITER))
+        assertTrue(engine.setInsert(0, 0, chain))
+        engine.send(MidiEvent.noteOn(0, 69, 120))
+        Thread.sleep(250)
+        assertTrue(engine.peak(0) > 0.05f, "the note did not get through the chain (peak ${engine.peak(0)})")
+
+        assertTrue(engine.setInsertParam(0, 0, EffectChain.param(1, LimiterParam.CEILING_DB), -24f))
+        assertTrue(engine.setInsertParam(0, 0, EffectChain.param(1, LimiterParam.GAIN_DB), 24f))
+        Thread.sleep(200)
+        engine.clearMeters()
+        Thread.sleep(100)
+        val peak = engine.peak(0)
+        assertTrue(peak in 0.05f..0.064f, "the ceiling of -24 dB (0.063) is not where the peak is: $peak")
+        engine.send(MidiEvent.allNotesOff(0))
+    }
 }

@@ -26,6 +26,14 @@ internal object TonewireJni {
     external fun fluidliteActiveVoices(synth: Long): Int
     external fun fluidliteDropped(synth: Long): Int
 
+    external fun effectCreate(type: Int, rate: Double): Long
+    external fun effectCreateChain(types: IntArray, paramIndices: IntArray, paramValues: FloatArray, rate: Double): Long
+    external fun effectDestroy(effect: Long)
+    external fun effectSetParam(effect: Long, param: Int, value: Float)
+    external fun effectProcess(effect: Long, left: FloatArray, right: FloatArray, frames: Int)
+    external fun effectReset(effect: Long)
+    external fun effectLatency(effect: Long): Int
+
     external fun engineCreateFluidLite(synth: Long, channels: Int, capacity: Int, rate: Double): Long
     external fun engineDestroy(engine: Long)
     external fun engineStart(engine: Long): Int
@@ -49,6 +57,7 @@ internal object TonewireJni {
     external fun engineLatencyMs(engine: Long): Double
     external fun engineXruns(engine: Long): Int
     external fun engineSetInsert(engine: Long, chain: Int, slot: Int, type: Int): Int
+    external fun engineSetInsertChain(engine: Long, chain: Int, slot: Int, types: IntArray, paramIndices: IntArray, paramValues: FloatArray): Int
     external fun engineSetInsertParam(engine: Long, chain: Int, slot: Int, param: Int, value: Float): Int
     external fun engineAllNotesOff(engine: Long, chain: Int): Int
 }

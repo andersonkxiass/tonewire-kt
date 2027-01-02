@@ -21,6 +21,7 @@
  */
 
 #include "tonewire_engine.h"
+#include "tonewire_chain.h"
 #include "tonewire_device.h"
 #include "tonewire_effects.h"
 #include "tonewire_lock.h"
@@ -896,6 +897,24 @@ int tonewire_engine_set_insert(void *handle, int chain, int slot, int type) {
         effect = tonewire_effect_create(type, e->sample_rate);
         if (!effect) return -1;
     }
+    return place_insert(e, chain, slot, effect);
+}
+
+/*
+ * Put several built-in effects in one slot, as one; see tonewire_chain.h. Its parameters
+ * are then reached through tonewire_engine_set_insert_param, as any insert's are, with
+ * the indices TONEWIRE_CHAIN_PARAM makes.
+ */
+int tonewire_engine_set_insert_chain(void *handle, int chain, int slot, const int *types, int count,
+                                     const int *param_indices, const float *param_values, int param_count) {
+    tonewire_engine *e = (tonewire_engine *)handle;
+    if (!e) return -1;
+
+    drain_garbage(e);
+
+    tonewire_effect *effect =
+        tonewire_chain_create(types, count, param_indices, param_values, param_count, e->sample_rate);
+    if (!effect) return -1;
     return place_insert(e, chain, slot, effect);
 }
 

@@ -23,7 +23,7 @@ clang -std=c11 -O2 -Wall -Wextra -fPIC -dynamiclib \
   -fvisibility=hidden \
   -I"$native" -I"$native/vendor/clap" \
   -o "$bundle/Contents/MacOS/$exe" \
-  "$here/pedals/tonewire_pedals_clap.c" "$native/tonewire_effects.c"
+  "$here/pedals/tonewire_pedals_clap.c" "$native/tonewire_effects.c" "$native/tonewire_limiter.c"
 
 cat > "$bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

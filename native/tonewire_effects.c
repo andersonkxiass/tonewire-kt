@@ -7,11 +7,12 @@
  * topologies written out here rather than taken from a library, so nothing is vendored
  * and no licence question arises.
  *
- * This file depends on nothing but libc and libm, on purpose: the same DSP is compiled
- * into the engine and into standalone CLAP plugins (see plugins/).
+ * This file depends on nothing but libc, libm and tonewire_limiter.c, on purpose: the same
+ * DSP is compiled into the engine and into standalone CLAP plugins (see plugins/).
  */
 
 #include "tonewire_effects.h"
+#include "tonewire_limiter.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -535,10 +536,6 @@ static drive_state *drive_create(double sample_rate) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Registry                                                            */
-/* ------------------------------------------------------------------ */
-
-/* ------------------------------------------------------------------ */
 /* Jazz amp - what a clean archtop amp does to a neck pickup: the     */
 /* speaker rolls the top off, the cabinet adds low body and takes a   */
 /* little bite out of the upper mids, the amp squeezes the peaks, and */
@@ -726,6 +723,8 @@ static void comp_reset(void *state) {
     memset(c->line[1], 0, (size_t)c->length * sizeof(float));
 }
 
+static int comp_latency(void *state) { return ((comp_state *)state)->length - 1; }
+
 static void comp_destroy(void *state) {
     comp_state *c = (comp_state *)state;
     if (!c) return;
@@ -754,8 +753,23 @@ static comp_state *comp_create(double sample_rate) {
 }
 
 /* ------------------------------------------------------------------ */
-/* EQ - two shelves, a bell, a high cut. Stereo.                      */
+/* EQ - two shelves, a bell, a high cut, a low cut. Stereo.           */
 /* ------------------------------------------------------------------ */
+
+/* RBJ cookbook highpass. */
+static biquad biquad_highpass(double cutoff, double sample_rate, double q) {
+    const double w0 = 2.0 * TONEWIRE_PI * cutoff / sample_rate;
+    const double cw = cos(w0);
+    const double alpha = sin(w0) / (2.0 * q);
+    const double a0 = 1.0 + alpha;
+    biquad f;
+    f.b0 = (float)((1.0 + cw) * 0.5 / a0);
+    f.b1 = (float)(-(1.0 + cw) / a0);
+    f.b2 = f.b0;
+    f.a1 = (float)(-2.0 * cw / a0);
+    f.a2 = (float)((1.0 - alpha) / a0);
+    return f;
+}
 
 /* RBJ cookbook shelves, slope 1. */
 static biquad biquad_shelf(double freq, double sample_rate, double gain_db, int high) {
@@ -786,26 +800,28 @@ static biquad biquad_shelf(double freq, double sample_rate, double gain_db, int 
     return f;
 }
 
-#define EQ_BANDS 4
+#define EQ_BANDS 5 /* the low cut is the last, and is run only when it is on */
 typedef struct {
     double sample_rate;
-    float bass_db, mid_db, mid_hz, treble_db, cut_hz;
+    float bass_db, mid_db, mid_hz, treble_db, cut_hz, low_cut_hz, treble_hz;
     biquad band[EQ_BANDS];
     biquad_mem mem[2][EQ_BANDS];
 } eq_state;
 
 static void eq_design(eq_state *e) {
     e->band[0] = biquad_shelf(150.0, e->sample_rate, e->bass_db, 0);
-    e->band[1] = biquad_peak(e->mid_hz, e->sample_rate, 0.9, e->mid_db);
-    e->band[2] = biquad_shelf(3000.0, e->sample_rate, e->treble_db, 1);
+    e->band[1] = biquad_peak(fmin(e->mid_hz, 0.45 * e->sample_rate), e->sample_rate, 0.9, e->mid_db);
+    e->band[2] = biquad_shelf(fmin(e->treble_hz, 0.45 * e->sample_rate), e->sample_rate, e->treble_db, 1);
     e->band[3] = biquad_lowpass(fmin(e->cut_hz, 0.45 * e->sample_rate), e->sample_rate, 0.707);
+    if (e->low_cut_hz > 0.0f) e->band[4] = biquad_highpass(e->low_cut_hz, e->sample_rate, 0.707);
 }
 
 static void eq_process(void *state, float *left, float *right, int frames) {
     eq_state *e = (eq_state *)state;
+    const int bands = e->low_cut_hz > 0.0f ? EQ_BANDS : EQ_BANDS - 1;
     for (int i = 0; i < frames; i++) {
         float l = left[i], r = right[i];
-        for (int b = 0; b < EQ_BANDS; b++) {
+        for (int b = 0; b < bands; b++) {
             l = biquad_run(&e->band[b], &e->mem[0][b], l);
             r = biquad_run(&e->band[b], &e->mem[1][b], r);
         }
@@ -822,6 +838,14 @@ static void eq_set_param(void *state, int index, float value) {
         case TONEWIRE_EQ_MID_HZ: e->mid_hz = clampf(value, 150.0f, 6000.0f); break;
         case TONEWIRE_EQ_TREBLE_DB: e->treble_db = clampf(value, -15.0f, 15.0f); break;
         case TONEWIRE_EQ_CUT_HZ: e->cut_hz = clampf(value, 500.0f, 20000.0f); break;
+        case TONEWIRE_EQ_LOW_CUT_HZ: {
+            const int was_on = e->low_cut_hz > 0.0f;
+            e->low_cut_hz = value < 20.0f ? 0.0f : clampf(value, 20.0f, 1000.0f);
+            /* It starts from rest, not from what it held when it was last on. */
+            if (!was_on) e->mem[0][4] = e->mem[1][4] = (biquad_mem){0};
+            break;
+        }
+        case TONEWIRE_EQ_TREBLE_HZ: e->treble_hz = clampf(value, 1000.0f, 16000.0f); break;
         default: return;
     }
     eq_design(e);
@@ -836,6 +860,7 @@ static eq_state *eq_create(double sample_rate) {
     e->sample_rate = sample_rate;
     e->mid_hz = 800.0f;
     e->cut_hz = 20000.0f;
+    e->treble_hz = 3000.0f;
     eq_design(e);
     return e;
 }
@@ -919,6 +944,251 @@ static chorus_state *chorus_create(double sample_rate) {
     return c;
 }
 
+/* ------------------------------------------------------------------ */
+/* De-esser - a shelf over the sibilant band whose gain follows how   */
+/* far that band stands out of the whole signal. Stereo-linked.       */
+/* ------------------------------------------------------------------ */
+
+#define DEESS_ATTACK_MS 1.0
+#define DEESS_RELEASE_MS 50.0
+/* -80 dBFS: under it there is no voice to compare with, only noise. */
+#define DEESS_FLOOR 1e-4f
+
+typedef struct {
+    double sample_rate;
+    float threshold;      /* linear, the top against the whole */
+    float floor;          /* linear, the lowest gain the shelf goes to */
+    float attack, release;
+    float env_all, env_top;
+    biquad detector;      /* highpass: what counts as the top */
+    biquad_mem detector_m[2];
+    /* The shelf is a state variable filter (Simper's), not a biquad: its gain changes every
+     * sample, which a biquad's state does not survive. `tan_w` is the only costly part of
+     * its design and depends on the frequency alone. At unity gain it passes its input
+     * through exactly. */
+    float tan_w;
+    float ic1[2], ic2[2];
+} deess_state;
+
+static inline float follow(float env, float level, float attack, float release) {
+    return env + (level > env ? attack : release) * (level - env);
+}
+
+static void deess_process(void *state, float *left, float *right, int frames) {
+    deess_state *d = (deess_state *)state;
+    const float k = 1.41421356f; /* Q 0.707 */
+    for (int i = 0; i < frames; i++) {
+        const float tl = biquad_run(&d->detector, &d->detector_m[0], left[i]);
+        const float tr = biquad_run(&d->detector, &d->detector_m[1], right[i]);
+        d->env_all = follow(d->env_all, fmaxf(fabsf(left[i]), fabsf(right[i])), d->attack, d->release);
+        d->env_top = follow(d->env_top, fmaxf(fabsf(tl), fabsf(tr)), d->attack, d->release);
+
+        float gain = 1.0f;
+        const float allowed = d->threshold * d->env_all;
+        if (d->env_top > allowed && d->env_top > DEESS_FLOOR) gain = fmaxf(allowed / d->env_top, d->floor);
+
+        const float a = sqrtf(gain);
+        const float g = d->tan_w * sqrtf(a);
+        const float a1 = 1.0f / (1.0f + g * (g + k));
+        const float a2 = g * a1;
+        const float a3 = g * a2;
+        const float m0 = gain, m1 = k * (1.0f - a) * a, m2 = 1.0f - gain;
+        float *const io[2] = {&left[i], &right[i]};
+        for (int ch = 0; ch < 2; ch++) {
+            const float v0 = *io[ch];
+            const float v3 = v0 - d->ic2[ch];
+            const float v1 = a1 * d->ic1[ch] + a2 * v3;
+            const float v2 = d->ic2[ch] + a2 * d->ic1[ch] + a3 * v3;
+            d->ic1[ch] = 2.0f * v1 - d->ic1[ch];
+            d->ic2[ch] = 2.0f * v2 - d->ic2[ch];
+            *io[ch] = m0 * v0 + m1 * v1 + m2 * v2;
+        }
+    }
+}
+
+static void deess_set_param(void *state, int index, float value) {
+    deess_state *d = (deess_state *)state;
+    switch (index) {
+        case TONEWIRE_DEESS_FREQ_HZ: {
+            const double hz = fmin(clampf(value, 2000.0f, 12000.0f), 0.45 * d->sample_rate);
+            d->detector = biquad_highpass(hz, d->sample_rate, 0.707);
+            d->tan_w = (float)tan(TONEWIRE_PI * hz / d->sample_rate);
+            break;
+        }
+        case TONEWIRE_DEESS_THRESHOLD_DB:
+            d->threshold = powf(10.0f, clampf(value, -40.0f, 0.0f) / 20.0f);
+            break;
+        case TONEWIRE_DEESS_RANGE_DB:
+            d->floor = powf(10.0f, -clampf(value, 0.0f, 24.0f) / 20.0f);
+            break;
+        default:
+            break;
+    }
+}
+
+static void deess_reset(void *state) {
+    deess_state *d = (deess_state *)state;
+    d->env_all = d->env_top = 0.0f;
+    memset(d->detector_m, 0, sizeof d->detector_m);
+    memset(d->ic1, 0, sizeof d->ic1);
+    memset(d->ic2, 0, sizeof d->ic2);
+}
+
+static void deess_destroy(void *state) { free(state); }
+
+static deess_state *deess_create(double sample_rate) {
+    deess_state *d = (deess_state *)calloc(1, sizeof(deess_state));
+    if (!d) return NULL;
+    d->sample_rate = sample_rate;
+    d->attack = time_coef(DEESS_ATTACK_MS, sample_rate);
+    d->release = time_coef(DEESS_RELEASE_MS, sample_rate);
+    deess_set_param(d, TONEWIRE_DEESS_FREQ_HZ, 5000.0f);
+    deess_set_param(d, TONEWIRE_DEESS_THRESHOLD_DB, -12.0f);
+    deess_set_param(d, TONEWIRE_DEESS_RANGE_DB, 8.0f);
+    return d;
+}
+
+/* ------------------------------------------------------------------ */
+/* Stereo width - scales the sides against the middle, and can add    */
+/* sides of its own: the middle, a little late, added on the left and */
+/* taken from the right. What was added cancels when the two are      */
+/* summed, so a mono speaker plays what came in.                      */
+/* ------------------------------------------------------------------ */
+
+#define WIDTH_DELAY_MS 11.0
+/* The low end stays in the middle. */
+#define WIDTH_LOW_HZ 250.0
+
+typedef struct {
+    float width, width_target;
+    float spread, spread_target;
+    float smooth;
+    biquad low_cut;
+    biquad_mem low_cut_m;
+    float *line;
+    int length, pos;
+} width_state;
+
+static void width_process(void *state, float *left, float *right, int frames) {
+    width_state *w = (width_state *)state;
+    for (int i = 0; i < frames; i++) {
+        w->width += (w->width_target - w->width) * w->smooth;
+        w->spread += (w->spread_target - w->spread) * w->smooth;
+        const float mid = 0.5f * (left[i] + right[i]);
+        const float side = 0.5f * (left[i] - right[i]);
+        const float late = w->line[w->pos];
+        w->line[w->pos] = biquad_run(&w->low_cut, &w->low_cut_m, mid);
+        if (++w->pos >= w->length) w->pos = 0;
+        const float wide = side * w->width + late * w->spread * 0.7f;
+        left[i] = mid + wide;
+        right[i] = mid - wide;
+    }
+}
+
+static void width_set_param(void *state, int index, float value) {
+    width_state *w = (width_state *)state;
+    switch (index) {
+        case TONEWIRE_WIDTH_WIDTH: w->width_target = clampf(value, 0.0f, 2.0f); break;
+        case TONEWIRE_WIDTH_SPREAD: w->spread_target = clampf(value, 0.0f, 1.0f); break;
+        default: break;
+    }
+}
+
+static void width_reset(void *state) {
+    width_state *w = (width_state *)state;
+    w->width = w->width_target;
+    w->spread = w->spread_target;
+    w->low_cut_m = (biquad_mem){0};
+    memset(w->line, 0, (size_t)w->length * sizeof(float));
+}
+
+static void width_destroy(void *state) {
+    width_state *w = (width_state *)state;
+    if (!w) return;
+    free(w->line);
+    free(w);
+}
+
+static width_state *width_create(double sample_rate) {
+    width_state *w = (width_state *)calloc(1, sizeof(width_state));
+    if (!w) return NULL;
+    if (!alloc_line(&w->line, &w->length, (int)(WIDTH_DELAY_MS * sample_rate / 1000.0))) {
+        free(w);
+        return NULL;
+    }
+    w->low_cut = biquad_highpass(WIDTH_LOW_HZ, sample_rate, 0.707);
+    w->smooth = time_coef(10.0, sample_rate);
+    w->width = w->width_target = 1.0f;
+    return w;
+}
+
+/* ------------------------------------------------------------------ */
+/* Limiter - tonewire_limiter.c behind the vtable, with a gain into it */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    double sample_rate;
+    float ceiling_db, release_ms;
+    float gain, gain_target, smooth;
+    tonewire_limiter limiter;
+} limit_state;
+
+static void limit_process(void *state, float *left, float *right, int frames) {
+    limit_state *l = (limit_state *)state;
+    for (int i = 0; i < frames; i++) {
+        l->gain += (l->gain_target - l->gain) * l->smooth;
+        left[i] *= l->gain;
+        right[i] *= l->gain;
+    }
+    tonewire_limiter_process(&l->limiter, left, right, frames);
+}
+
+/* Sets the limiter up again with the gain reduction it had, so nothing jumps. */
+static void limit_configure(limit_state *l) {
+    const float gain = l->limiter.gain, lowest = l->limiter.lowest;
+    tonewire_limiter_init(&l->limiter, l->sample_rate, l->ceiling_db, l->release_ms);
+    l->limiter.gain = gain;
+    l->limiter.lowest = lowest;
+}
+
+static void limit_set_param(void *state, int index, float value) {
+    limit_state *l = (limit_state *)state;
+    switch (index) {
+        case TONEWIRE_LIMITER_GAIN_DB:
+            l->gain_target = powf(10.0f, clampf(value, -24.0f, 24.0f) / 20.0f);
+            return;
+        case TONEWIRE_LIMITER_CEILING_DB: l->ceiling_db = clampf(value, -24.0f, 0.0f); break;
+        case TONEWIRE_LIMITER_RELEASE_MS: l->release_ms = clampf(value, 10.0f, 1000.0f); break;
+        default: return;
+    }
+    limit_configure(l);
+}
+
+static void limit_reset(void *state) {
+    limit_state *l = (limit_state *)state;
+    l->gain = l->gain_target;
+    l->limiter.gain = l->limiter.lowest = 1.0f;
+}
+
+static void limit_destroy(void *state) { free(state); }
+
+static limit_state *limit_create(double sample_rate) {
+    limit_state *l = (limit_state *)calloc(1, sizeof(limit_state));
+    if (!l) return NULL;
+    l->sample_rate = sample_rate;
+    l->ceiling_db = -1.0f;
+    l->release_ms = 100.0f;
+    l->gain_target = 1.0f;
+    l->smooth = time_coef(10.0, sample_rate);
+    limit_configure(l);
+    limit_reset(l);
+    return l;
+}
+
+/* ------------------------------------------------------------------ */
+/* Registry                                                            */
+/* ------------------------------------------------------------------ */
+
 tonewire_effect *tonewire_effect_create(int type, double sample_rate) {
     if (sample_rate <= 0.0) return NULL;
 
@@ -968,6 +1238,7 @@ tonewire_effect *tonewire_effect_create(int type, double sample_rate) {
             effect->set_param = comp_set_param;
             effect->reset = comp_reset;
             effect->destroy = comp_destroy;
+            effect->latency = comp_latency;
             break;
         case TONEWIRE_EFFECT_EQ:
             effect->state = eq_create(sample_rate);
@@ -982,6 +1253,27 @@ tonewire_effect *tonewire_effect_create(int type, double sample_rate) {
             effect->set_param = chorus_set_param;
             effect->reset = chorus_reset;
             effect->destroy = chorus_destroy;
+            break;
+        case TONEWIRE_EFFECT_DEESSER:
+            effect->state = deess_create(sample_rate);
+            effect->process = deess_process;
+            effect->set_param = deess_set_param;
+            effect->reset = deess_reset;
+            effect->destroy = deess_destroy;
+            break;
+        case TONEWIRE_EFFECT_WIDTH:
+            effect->state = width_create(sample_rate);
+            effect->process = width_process;
+            effect->set_param = width_set_param;
+            effect->reset = width_reset;
+            effect->destroy = width_destroy;
+            break;
+        case TONEWIRE_EFFECT_LIMITER:
+            effect->state = limit_create(sample_rate);
+            effect->process = limit_process;
+            effect->set_param = limit_set_param;
+            effect->reset = limit_reset;
+            effect->destroy = limit_destroy;
             break;
         default:
             free(effect);
@@ -1003,8 +1295,11 @@ int tonewire_effect_param_count(int type) {
         case TONEWIRE_EFFECT_OVERDRIVE: return 3;
         case TONEWIRE_EFFECT_JAZZ_AMP: return 3;
         case TONEWIRE_EFFECT_COMPRESSOR: return 6;
-        case TONEWIRE_EFFECT_EQ: return 5;
+        case TONEWIRE_EFFECT_EQ: return 7;
         case TONEWIRE_EFFECT_CHORUS: return 3;
+        case TONEWIRE_EFFECT_DEESSER: return 3;
+        case TONEWIRE_EFFECT_WIDTH: return 2;
+        case TONEWIRE_EFFECT_LIMITER: return 3;
         default: return 0;
     }
 }
@@ -1033,6 +1328,10 @@ void tonewire_effect_process_multi(tonewire_effect *effect, float *const *outs, 
 
 void tonewire_effect_set_param(tonewire_effect *effect, int index, float value) {
     if (effect && effect->set_param) effect->set_param(effect->state, index, value);
+}
+
+int tonewire_effect_latency(tonewire_effect *effect) {
+    return effect && effect->latency ? effect->latency(effect->state) : 0;
 }
 
 void tonewire_effect_reset(tonewire_effect *effect) {

@@ -5,50 +5,59 @@ import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.Pointer
 
-/**
- * A built-in effect run over buffers on the calling thread, with no device involved: for
- * tests, and for tools that render offline. The same C that runs in the live chain.
- *
- * Not thread-safe; use it from one thread and [close] it.
- */
-class OfflineEffect private constructor(private val lib: TonewireEffectsLib, private var handle: Pointer?) : AutoCloseable {
+/** See the common declaration for what each call does. */
+actual class OfflineEffect private constructor(private val lib: TonewireEffectsLib, private var handle: Pointer?) : AutoCloseable {
 
-    fun setParam(index: Int, value: Float) {
+    actual val latencyFrames: Int = handle?.let { lib.tonewire_effect_latency(it) } ?: 0
+
+    actual fun setParam(index: Int, value: Float) {
         handle?.let { lib.tonewire_effect_set_param(it, index, value) }
     }
 
-    /** Runs [left] and [right] (the same length) through the effect, in place. */
-    fun process(left: FloatArray, right: FloatArray) {
+    actual fun process(left: FloatArray, right: FloatArray) {
         require(left.size == right.size) { "left and right differ in length" }
         process(left, right, left.size)
     }
 
-    /** Runs the first [frames] samples of [left] and [right], in place: for a buffer larger than the block. */
-    fun process(left: FloatArray, right: FloatArray, frames: Int) {
+    actual fun process(left: FloatArray, right: FloatArray, frames: Int) {
         require(frames in 0..minOf(left.size, right.size)) { "frames $frames exceeds the buffers" }
         val h = handle ?: return
         if (frames > 0) lib.tonewire_effect_process(h, left, right, frames)
     }
 
-    /** Drops delay lines and envelopes, keeping the settings. */
-    fun reset() {
+    actual fun reset() {
         handle?.let { lib.tonewire_effect_reset(it) }
     }
 
-    override fun close() {
+    actual override fun close() {
         val h = handle ?: return
         handle = null
         lib.tonewire_effect_destroy(h)
     }
 
-    companion object {
+    actual companion object {
         /** False where the engine library is not built (anything but macOS today). */
-        val isAvailable: Boolean get() = effectsLib != null
+        actual val isAvailable: Boolean get() = effectsLib != null
 
-        fun create(effect: BuiltInEffect, sampleRate: Double): OfflineEffect {
+        actual fun create(effect: BuiltInEffect, sampleRate: Double): OfflineEffect {
             val lib = effectsLib ?: throw IllegalStateException("tonewire engine library is not available")
             val handle = lib.tonewire_effect_create(effect.code, sampleRate)
                 ?: throw IllegalArgumentException("could not create $effect at $sampleRate Hz")
+            return OfflineEffect(lib, handle)
+        }
+
+        actual fun create(chain: EffectChain, sampleRate: Double): OfflineEffect {
+            val lib = effectsLib ?: throw IllegalStateException("tonewire engine library is not available")
+            val types = chain.types
+            val settings = chain.settings
+            val handle = lib.tonewire_chain_create(
+                types,
+                types.size,
+                IntArray(settings.size) { settings[it].first },
+                FloatArray(settings.size) { settings[it].second },
+                settings.size,
+                sampleRate,
+            ) ?: throw IllegalArgumentException("could not create the chain at $sampleRate Hz")
             return OfflineEffect(lib, handle)
         }
     }
@@ -105,7 +114,17 @@ internal interface TonewireEffectsLib : Library {
     fun tonewire_effect_process(effect: Pointer, left: FloatArray, right: FloatArray, frames: Int)
     fun tonewire_effect_set_param(effect: Pointer, index: Int, value: Float)
     fun tonewire_effect_reset(effect: Pointer)
+    fun tonewire_effect_latency(effect: Pointer): Int
     fun tonewire_effect_destroy(effect: Pointer)
+
+    fun tonewire_chain_create(
+        types: IntArray,
+        count: Int,
+        paramIndices: IntArray,
+        paramValues: FloatArray,
+        paramCount: Int,
+        sampleRate: Double,
+    ): Pointer?
 
     fun tonewire_clap_set_search_path(path: String)
     fun tonewire_clap_scan_create(): Pointer?
