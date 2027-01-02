@@ -34,6 +34,23 @@ internal object TonewireJni {
     external fun effectReset(effect: Long)
     external fun effectLatency(effect: Long): Int
 
+    external fun clipCreate(frames: Long, channels: Int): Long
+    external fun clipRelease(clip: Long)
+    external fun clipWrite(clip: Long, at: Long, left: FloatArray, right: FloatArray?, count: Int): Int
+    external fun clipRead(clip: Long, at: Long, left: FloatArray, right: FloatArray?, count: Int): Int
+
+    external fun tracksCreate(tracks: Int, rate: Double): Long
+    external fun tracksRelease(player: Long)
+    external fun tracksCreateEngine(player: Long, capacity: Int): Long
+    external fun tracksSetClip(player: Long, track: Int, clip: Long): Int
+    external fun tracksPlay(player: Long)
+    external fun tracksPause(player: Long)
+    external fun tracksSeek(player: Long, frame: Long)
+    external fun tracksSetLoop(player: Long, start: Long, end: Long): Int
+    external fun tracksPosition(player: Long): Long
+    external fun tracksIsPlaying(player: Long): Boolean
+    external fun tracksLength(player: Long): Long
+
     external fun engineCreateFluidLite(synth: Long, channels: Int, capacity: Int, rate: Double): Long
     external fun engineDestroy(engine: Long)
     external fun engineStart(engine: Long): Int

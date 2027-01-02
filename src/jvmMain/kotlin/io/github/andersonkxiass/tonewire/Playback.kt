@@ -389,6 +389,14 @@ actual class PlaybackEngine private constructor(
             return PlaybackEngine(lib, handle, channels, sampleRate, blockCapacity)
         }
 
+        actual fun create(player: TrackPlayer, blockCapacity: Int): PlaybackEngine {
+            require(blockCapacity > 0) { "blockCapacity must be positive" }
+            val lib = playbackLib ?: throw PlaybackException("tonewire engine library is not available on this platform")
+            val handle = NativeTracks.createEngine(player.pointer, blockCapacity)
+                ?: throw PlaybackException("the engine could not be created: is another playing this player?")
+            return PlaybackEngine(lib, handle, player.tracks, player.sampleRate, blockCapacity)
+        }
+
         /**
          * Runs plugins created from now on in a child process each, so one that crashes
          * silences its strip instead of taking the app down. Off by default: it costs a

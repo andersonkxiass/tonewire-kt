@@ -9,8 +9,8 @@ actual class PlaybackEngine private constructor(
     private var handle: Long,
     actual val channels: Int,
     actual val sampleRate: Double,
-    /** Kept so the synth outlives the engine that plays it. */
-    private val synth: FluidLiteSynth,
+    /** The synth or player, kept so that it outlives the engine that plays it. */
+    @Suppress("unused") private val source: Any,
 ) : AutoCloseable {
 
     private val engine: Long
@@ -119,6 +119,13 @@ actual class PlaybackEngine private constructor(
             val h = TonewireJni.engineCreateFluidLite(synth.pointer, channels, blockCapacity, sampleRate)
             if (h == 0L) throw PlaybackException("the engine could not be created")
             return PlaybackEngine(h, channels, sampleRate, synth)
+        }
+
+        actual fun create(player: TrackPlayer, blockCapacity: Int): PlaybackEngine {
+            require(blockCapacity > 0) { "blockCapacity must be positive" }
+            val h = TonewireJni.tracksCreateEngine(player.pointer, blockCapacity)
+            if (h == 0L) throw PlaybackException("the engine could not be created: is another playing this player?")
+            return PlaybackEngine(h, player.tracks, player.sampleRate, player)
         }
     }
 }

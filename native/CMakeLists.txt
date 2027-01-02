@@ -28,6 +28,7 @@ add_library(tonewire SHARED
     tonewire_audio.c
     tonewire_effects.c
     tonewire_chain.c
+    tonewire_tracks.c
     tonewire_limiter.c
     tonewire_plugins_none.c
     tonewire_synth_fluidsynth.c

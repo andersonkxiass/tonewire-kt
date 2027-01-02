@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 /*
- * JNI for Android: the engine, the effects and the FluidLite source, as io.github.andersonkxiass.
+ * JNI for Android: the engine, the effects, the track player and the FluidLite source, as io.github.andersonkxiass.
  * tonewire.TonewireJni sees them. Handles cross as jlong. Every call is control-side;
  * nothing here runs on the audio thread.
  */
@@ -8,6 +8,7 @@
 #include "tonewire_chain.h"
 #include "tonewire_engine.h"
 #include "tonewire_synth_fluidlite.h"
+#include "tonewire_tracks.h"
 
 #include <jni.h>
 #include <stdint.h>
@@ -144,6 +145,107 @@ JNIEXPORT void JNICALL FN(effectReset)(JNIEnv *env, jobject thiz, jlong effect) 
 JNIEXPORT jint JNICALL FN(effectLatency)(JNIEnv *env, jobject thiz, jlong effect) {
     (void)env; (void)thiz;
     return tonewire_effect_latency(PTR(effect));
+}
+
+/* ---- clips and the track player ------------------------------------------- */
+
+JNIEXPORT jlong JNICALL FN(clipCreate)(JNIEnv *env, jobject thiz, jlong frames, jint channels) {
+    (void)env; (void)thiz;
+    return (jlong)(intptr_t)tonewire_clip_create(frames, channels);
+}
+
+JNIEXPORT void JNICALL FN(clipRelease)(JNIEnv *env, jobject thiz, jlong clip) {
+    (void)env; (void)thiz;
+    tonewire_clip_release(PTR(clip));
+}
+
+JNIEXPORT jint JNICALL FN(clipWrite)(JNIEnv *env, jobject thiz, jlong clip, jlong at, jfloatArray left,
+                                     jfloatArray right, jint count) {
+    (void)thiz;
+    float l[PROCESS_BLOCK], r[PROCESS_BLOCK];
+    jint done = 0;
+    while (done < count) {
+        const jint n = count - done < PROCESS_BLOCK ? count - done : PROCESS_BLOCK;
+        (*env)->GetFloatArrayRegion(env, left, done, n, l);
+        if (right) (*env)->GetFloatArrayRegion(env, right, done, n, r);
+        if ((*env)->ExceptionCheck(env)) return done;
+        const int written = tonewire_clip_write(PTR(clip), at + done, l, right ? r : NULL, n);
+        done += written;
+        if (written < n) break;
+    }
+    return done;
+}
+
+JNIEXPORT jint JNICALL FN(clipRead)(JNIEnv *env, jobject thiz, jlong clip, jlong at, jfloatArray left,
+                                    jfloatArray right, jint count) {
+    (void)thiz;
+    float l[PROCESS_BLOCK], r[PROCESS_BLOCK];
+    jint done = 0;
+    while (done < count) {
+        const jint n = count - done < PROCESS_BLOCK ? count - done : PROCESS_BLOCK;
+        const int got = tonewire_clip_read(PTR(clip), at + done, l, r, n);
+        if (got == 0) break;
+        (*env)->SetFloatArrayRegion(env, left, done, got, l);
+        if (right) (*env)->SetFloatArrayRegion(env, right, done, got, r);
+        if ((*env)->ExceptionCheck(env)) return done;
+        done += got;
+    }
+    return done;
+}
+
+JNIEXPORT jlong JNICALL FN(tracksCreate)(JNIEnv *env, jobject thiz, jint tracks, jdouble rate) {
+    (void)env; (void)thiz;
+    return (jlong)(intptr_t)tonewire_tracks_create(tracks, rate);
+}
+
+JNIEXPORT void JNICALL FN(tracksRelease)(JNIEnv *env, jobject thiz, jlong p) {
+    (void)env; (void)thiz;
+    tonewire_tracks_release(PTR(p));
+}
+
+JNIEXPORT jlong JNICALL FN(tracksCreateEngine)(JNIEnv *env, jobject thiz, jlong p, jint capacity) {
+    (void)env; (void)thiz;
+    return (jlong)(intptr_t)tonewire_tracks_create_engine(PTR(p), capacity);
+}
+
+JNIEXPORT jint JNICALL FN(tracksSetClip)(JNIEnv *env, jobject thiz, jlong p, jint track, jlong clip) {
+    (void)env; (void)thiz;
+    return tonewire_tracks_set_clip(PTR(p), track, PTR(clip));
+}
+
+JNIEXPORT void JNICALL FN(tracksPlay)(JNIEnv *env, jobject thiz, jlong p) {
+    (void)env; (void)thiz;
+    tonewire_tracks_play(PTR(p));
+}
+
+JNIEXPORT void JNICALL FN(tracksPause)(JNIEnv *env, jobject thiz, jlong p) {
+    (void)env; (void)thiz;
+    tonewire_tracks_pause(PTR(p));
+}
+
+JNIEXPORT void JNICALL FN(tracksSeek)(JNIEnv *env, jobject thiz, jlong p, jlong frame) {
+    (void)env; (void)thiz;
+    tonewire_tracks_seek(PTR(p), frame);
+}
+
+JNIEXPORT jint JNICALL FN(tracksSetLoop)(JNIEnv *env, jobject thiz, jlong p, jlong start, jlong end) {
+    (void)env; (void)thiz;
+    return tonewire_tracks_set_loop(PTR(p), start, end);
+}
+
+JNIEXPORT jlong JNICALL FN(tracksPosition)(JNIEnv *env, jobject thiz, jlong p) {
+    (void)env; (void)thiz;
+    return tonewire_tracks_position(PTR(p));
+}
+
+JNIEXPORT jboolean JNICALL FN(tracksIsPlaying)(JNIEnv *env, jobject thiz, jlong p) {
+    (void)env; (void)thiz;
+    return tonewire_tracks_is_playing(PTR(p)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jlong JNICALL FN(tracksLength)(JNIEnv *env, jobject thiz, jlong p) {
+    (void)env; (void)thiz;
+    return tonewire_tracks_length(PTR(p));
 }
 
 /* ---- engine ------------------------------------------------------------- */

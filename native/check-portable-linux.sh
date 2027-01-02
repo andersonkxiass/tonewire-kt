@@ -12,7 +12,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 image="${TONEWIRE_LINUX_IMAGE:-gcc:14}"
 
 docker run --rm -v "$here":/src:ro -w /tmp "$image" bash -euc '
-  portable="tonewire_audio.c tonewire_effects.c tonewire_chain.c tonewire_limiter.c tonewire_synth_fluidsynth.c tonewire_plugins_none.c"
+  portable="tonewire_audio.c tonewire_effects.c tonewire_chain.c tonewire_tracks.c tonewire_limiter.c tonewire_synth_fluidsynth.c tonewire_plugins_none.c"
   for f in $portable; do
     gcc -std=c11 -O2 -Wall -Wextra -Werror -fPIC -c /src/$f -o ${f%.c}.o
   done

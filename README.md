@@ -86,6 +86,29 @@ OfflineEffect.create(chain, sampleRate = 48_000.0).use { fx ->
 Bypassing a step and mixing in the dry signal stay lined up with the compressor's
 look-ahead. To add, remove or reorder effects, set a new chain.
 
+## Playing recordings
+
+A `TrackPlayer` is a sound source for the engine, like a synth, made of recordings: one
+`AudioClip` per track, each on the strip of the same number, on one transport. It works the
+same on the JVM and Android.
+
+```kotlin
+val clip = AudioClip(frames, channels = 1)               // outside the Java heap
+clip.write(at = 0, samples)                              // whole, or as a decoder gives it
+
+val player = TrackPlayer(sampleRate = 48_000.0)          // the clips' rate: nothing resamples
+player.setTrack(0, clip)
+val engine = PlaybackEngine.create(player).also { it.start() }
+engine.setInsert(strip = 0, slot = 0, chain)             // heard as it will be exported
+
+player.play()
+player.seek(frame = 96_000)
+player.setLoop(start = 96_000, end = 192_000)
+```
+
+Starting, stopping, seeking and looping are faded over 5 ms, so they do not click. With
+`tracks = 2`, a voice plays through its chain over a backing track.
+
 ## Writing plugins
 
 `plugins/pedals/` builds the engine's gate and overdrive as CLAP plugins, from the same
@@ -132,7 +155,7 @@ It is a Kotlin Multiplatform library with two targets:
 | Target | Binding | Synth | Output | Extras |
 |---|---|---|---|---|
 | JVM (macOS) | JNA over the prebuilt `libtonewire.dylib` | FluidSynth, the app's own (`FluidSynthRef`) | miniaudio (CoreAudio) | live input, NAM, CLAP/VST3 plugins, offline stems |
-| Android | JNI over `libtonewire.so`, built from `native/CMakeLists.txt` | FluidLite, built in (`FluidLiteSynth`) | Oboe | offline effects and chains |
+| Android | JNI over `libtonewire.so`, built from `native/CMakeLists.txt` | FluidLite, built in (`FluidLiteSynth`) | Oboe | offline effects and chains, recordings (`TrackPlayer`, on the JVM too) |
 
 `PlaybackEngine` is the same class on both (an `expect class` in `commonMain`); only making
 one differs, because the synth does:

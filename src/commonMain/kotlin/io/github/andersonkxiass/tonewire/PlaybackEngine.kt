@@ -8,8 +8,8 @@ package io.github.andersonkxiass.tonewire
  *
  * What is declared here is what every platform offers. Making one is per platform, since
  * the synth is: on the JVM `PlaybackEngine.create(FluidSynthRef, ...)`, on Android
- * `PlaybackEngine.create(FluidLiteSynth, ...)`. The JVM adds plugin hosting and offline
- * rendering on top.
+ * `PlaybackEngine.create(FluidLiteSynth, ...)`. Over recordings, with a [TrackPlayer], it
+ * is the same everywhere. The JVM adds plugin hosting and offline rendering on top.
  *
  * **Strips.** One per MIDI channel ([channels] of them), plus, where plugins exist, a pool
  * their extra output buses are drawn from: [strips] counts both. Each has gain, pan, mute,
@@ -105,5 +105,13 @@ expect class PlaybackEngine : AutoCloseable {
 
         /** Insert slots on every strip and on the master bus. */
         val insertSlots: Int
+
+        /**
+         * An engine playing [player]'s recordings, at its rate and with a channel per
+         * track. A player has one engine at a time.
+         *
+         * @param blockCapacity the most frames rendered at once; larger bursts are split.
+         */
+        fun create(player: TrackPlayer, blockCapacity: Int = 1024): PlaybackEngine
     }
 }
