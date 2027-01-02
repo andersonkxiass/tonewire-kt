@@ -8,6 +8,12 @@
  * most `max_frames`, which is what the engine's own scratch buffers are sized for.
  */
 
+/* Strict C11 hides clock_gettime on Linux unless POSIX is asked for, before any header.
+ * Linux only: on macOS the same define would hide what is not POSIX. */
+#if defined(__linux__) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #define MINIAUDIO_IMPLEMENTATION
 #define MA_NO_DECODING
 #define MA_NO_ENCODING
